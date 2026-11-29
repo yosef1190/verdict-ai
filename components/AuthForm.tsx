@@ -46,7 +46,7 @@ export default function AuthForm({ mode }: { mode: "signin" | "signup" }) {
       <main className="auth-main">
         <div className="auth-card">
           <h1 className="serif">{isSignup ? "Create your Verdict account" : "Log in to Verdict"}</h1>
-          <p className="muted sub">{isSignup ? "Start with one free Light investigation." : "Welcome back."}</p>
+          <p className="muted sub">{isSignup ? "Start with one free investigation in any mode." : "Welcome back."}</p>
           <button type="button" className="btn light wide" onClick={signInWithGoogle} disabled={loading || !nextPath}><GoogleG /> {isSignup ? "Sign up with Google" : "Continue with Google"}</button>
         </div>
       </main>

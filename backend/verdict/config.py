@@ -105,14 +105,14 @@ class Settings:
     # truth for plan pricing, credit costs, and feature flags.
     PRICING: dict = field(
         default_factory=lambda: {
-            # FREE plan: one complimentary Light investigation per eligible account
+            # FREE plan: complimentary credits for one investigation in any mode
             "free": {
                 "monthly_cost": 0,
-                "credits": 0,
+                "credits": 3,
                 "min_purchase": 0,
                 "pricing_tiers": {},
                 "features": [
-                    "one_complimentary_light",
+                    "complimentary_investigation_credits",
                     "basic_score",
                     "basic_report",
                     "limited_history",

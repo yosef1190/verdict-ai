@@ -139,6 +139,26 @@ def test_free_light_only_once():
     assert svc.claim_free_light("u9") is False
 
 
+def test_free_credits_granted_once_and_cover_deep_research():
+    svc = CreditService()
+    assert svc.ensure_free_credits("u-free") is True
+    assert svc.get_wallet("u-free").total == 3
+    assert svc.ensure_free_credits("u-free") is False
+    assert svc.get_wallet("u-free").total == 3
+    assert svc.wallet_summary("u-free")["free_total"] == 3
+    assert svc.reserve("u-free", "inv-free-deep", "deep")["cost"] == 3
+
+
+def test_plan_registration():
+    svc = CreditService()
+    assert svc.get_plan("u-plan") == "free"
+    assert svc.set_plan("u-plan", "pay_as_you_go") is True
+    assert svc.get_plan("u-plan") == "pay_as_you_go"
+    assert svc.set_plan("u-plan", "business") is True
+    assert svc.get_plan("u-plan") == "business"
+    assert svc.set_plan("u-plan", "bogus") is False
+
+
 def test_subscription_reset_does_not_roll_over():
     svc = CreditService()
     svc.add_credits("u10", 50, kind="subscription")

@@ -231,9 +231,9 @@ export default function PricingPage() {
             <div className="kicker mono">Free</div>
             <h3>Start here</h3>
             <p className="amount">$0</p>
-            <p className="sub">One complimentary Light investigation to see how Verdict works.</p>
+            <p className="sub">Complimentary credits for one investigation in any mode.</p>
             <ul>
-              <li>1 free Light investigation</li>
+              <li>Free credits for one investigation</li>
               <li>Basic Verdict score</li>
               <li>Basic research report</li>
               <li>Limited research history</li>
@@ -364,7 +364,7 @@ export default function PricingPage() {
                 <tr><th>Date</th><th>Type</th><th>Mode</th><th>Credits</th><th>Status</th><th>Balance</th></tr>
               </thead>
               <tbody>
-                {txs.length === 0 && <tr><td colSpan={6} className="empty">No transactions yet. Your first free Light investigation will appear here.</td></tr>}
+                {txs.length === 0 && <tr><td colSpan={6} className="empty">No transactions yet. Your complimentary credits and first investigation will appear here.</td></tr>}
                 {txs.map((t) => (
                   <tr key={t.id}>
                     <td className="mono">{new Date(t.created_at).toLocaleDateString()}</td>

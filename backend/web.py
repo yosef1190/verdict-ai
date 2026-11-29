@@ -182,7 +182,6 @@ class Job:
         self.stage_timings: dict = {}
         self.metrics: dict = {}
         self.reserved = False
-        self.free_grant = False
         self.created = time.time()
         self.finished: float | None = None
         self.lock = threading.Lock()
@@ -474,6 +473,7 @@ def _process_checkout_session(data: dict) -> dict:
                 description=f"{quantity} research credits purchased",
             )
         )
+        credit_service.set_plan(user_id, "pay_as_you_go")
         if sb is not None:
             try:
                 sb.table("payments").update(
@@ -499,6 +499,7 @@ def _process_checkout_session(data: dict) -> dict:
                 description=f"First month of {plan or 'subscription'} credits",
             )
         )
+        credit_service.set_plan(user_id, plan if plan in PLAN_ALLOWANCE else "research_pro")
         if sb is not None and subscription_id:
             existing = _subscription_by_stripe_id(subscription_id)
             record = {
@@ -530,6 +531,14 @@ def _process_checkout_session(data: dict) -> dict:
 
     result["error"] = "Unsupported checkout type."
     return result
+
+
+def _sync_plan_after_subscription_end(user_id: str | None) -> None:
+    if not user_id:
+        return
+    summary = credit_service.wallet_summary(user_id)
+    plan = "pay_as_you_go" if summary["purchased_total"] > 0 else "free"
+    credit_service.set_plan(user_id, plan)
 
 
 def _apply_stripe_subscription(state: dict, user_id: str | None = None) -> None:
@@ -580,6 +589,7 @@ def _apply_stripe_subscription(state: dict, user_id: str | None = None) -> None:
         return
 
     if sb is not None and user_id and state.get("status") in ("active", "trialing"):
+        credit_service.set_plan(user_id, plan if plan in PLAN_ALLOWANCE else "research_pro")
         try:
             sb.table("subscriptions").update({"status": "canceled"}).eq(
                 "user_id", user_id
@@ -594,7 +604,7 @@ def _public_transaction(row: dict) -> dict:
     """Map an immutable ledger row to the wallet's display fields."""
     kind = row.get("type") or "adjustment"
     labels = {
-        "free_grant": "Complimentary Light investigation",
+        "free_grant": "Complimentary investigation credits",
         "subscription_grant": "Subscription credits",
         "purchase": "Credit purchase",
         "reservation": "Research credit used",
@@ -715,8 +725,6 @@ def create_app(settings: Settings | None = None) -> Flask:
                 credit_service.release_and_refund(
                     job.user_id, job.id, reason="investigation failed"
                 )
-            elif job.free_grant and job.user_id:
-                credit_service.release_free_light(job.user_id)
         except Exception:  # never leak internals to the browser
             logger.exception("Research job %s crashed", job.id)
             with job.lock:
@@ -726,8 +734,6 @@ def create_app(settings: Settings | None = None) -> Flask:
                 credit_service.release_and_refund(
                     job.user_id, job.id, reason="investigation crashed"
                 )
-            elif job.free_grant and job.user_id:
-                credit_service.release_free_light(job.user_id)
         finally:
             job.finished = time.time()
             if job.status == "done":
@@ -839,13 +845,15 @@ def create_app(settings: Settings | None = None) -> Flask:
         if user is None:
             return jsonify(error="Please log in."), 401
         user_id = user["id"]
+        credit_service.ensure_free_credits(user_id)
         balance = credit_service.get_wallet(user_id)
         return jsonify(
             subscription_credits=balance.subscription_credits,
             purchased_credits=balance.purchased_credits,
             total=balance.total,
             mode_costs=MODE_COST,
-            free_light_available=not credit_service.has_used_free_light(user_id),
+            plan=credit_service.get_plan(user_id),
+            free_light_available=False,
             summary=credit_service.wallet_summary(user_id),
             subscription=_public_subscription(_subscription_for_user(user_id)),
             researches_completed=_researches_completed(user_id),
@@ -910,35 +918,23 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify(error="Paste a product URL."), 400
 
         user_id = user["id"]
+        credit_service.ensure_free_credits(user_id)
         cost = MODE_COST[mode]
         job_id = uuid4().hex
 
-        # FREE plan: one complimentary Light investigation per account.
-        free_grant = False
-        if mode == "light" and not credit_service.has_used_free_light(user_id):
-            wallet_balance = credit_service.get_wallet(user_id)
-            if wallet_balance.total < cost:
-                if not credit_service.claim_free_light(user_id):
-                    return jsonify(
-                        error="Your complimentary investigation has already been used."
-                    ), 403
-                free_grant = True
-
         job = Job(req, user_id=user_id)
         job.id = job_id
-        job.free_grant = free_grant
 
-        if not free_grant:
-            try:
-                reservation = credit_service.reserve(user_id, job_id, mode)
-                job.reserved = True
-            except InsufficientCredits as exc:
-                return jsonify(
-                    error=str(exc),
-                    required=exc.required,
-                    available=exc.available,
-                    mode=mode,
-                ), 402
+        try:
+            reservation = credit_service.reserve(user_id, job_id, mode)
+            job.reserved = True
+        except InsufficientCredits as exc:
+            return jsonify(
+                error=str(exc),
+                required=exc.required,
+                available=exc.available,
+                mode=mode,
+            ), 402
 
         with jobs_lock:
             jobs[job_id] = job
@@ -952,8 +948,6 @@ def create_app(settings: Settings | None = None) -> Flask:
                 credit_service.release_and_refund(
                     job.user_id, job.id, reason="investigation could not start"
                 )
-            elif job.free_grant and job.user_id:
-                credit_service.release_free_light(job.user_id)
             _supabase_update_job(
                 job_id, {"status": "error", "error": "Investigation could not start."}
             )
@@ -965,7 +959,6 @@ def create_app(settings: Settings | None = None) -> Flask:
                 id=job_id,
                 mode=mode,
                 cost=cost,
-                free_grant=free_grant,
             ),
             202,
         )
@@ -1313,6 +1306,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                 description=f"{quantity} research credits purchased",
             ):
                 granted += 1
+            credit_service.set_plan(user_id, "pay_as_you_go")
             try:
                 sb.table("payments").update({"status": "succeeded"}).eq("id", row["id"]).execute()
             except Exception as exc:  # noqa: BLE001
@@ -1453,6 +1447,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                         credit_service.clear_subscription_credits(
                             user_id, reference=f"cancel:{subscription_id}"
                         )
+                        _sync_plan_after_subscription_end(user_id)
 
             elif event_type == "customer.subscription.deleted":
                 subscription_id = data.get("id")
@@ -1482,6 +1477,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                     credit_service.clear_subscription_credits(
                         user_id, reference=f"deleted:{subscription_id or event_id}"
                     )
+                    _sync_plan_after_subscription_end(user_id)
 
         except Exception:  # noqa: BLE001
             logger.exception("Webhook handling failed for %s", event_type)

@@ -24,6 +24,9 @@ from .models import WalletBalance
 logger = logging.getLogger(__name__)
 
 MODE_COST = {"light": 1, "medium": 2, "deep": 3}
+FREE_GRANT_CREDITS = max(MODE_COST.values())
+FREE_GRANT_REFERENCE = "free-signup-grant"
+ALLOWED_PLANS = {"free", "pay_as_you_go", "research_pro", "business"}
 
 
 class InsufficientCredits(Exception):
@@ -58,6 +61,7 @@ class CreditService:
         # ledger check the database path relies on.
         self._granted_refs: set[tuple[str, str]] = set()
         self._ledger_rows: dict[str, list[dict]] = {}
+        self._plans: dict[str, str] = {}
 
     # ---------------------------------------------------------------- wallets
 
@@ -118,6 +122,74 @@ class CreditService:
         ).execute()
 
     # ------------------------------------------------------- free-grant rules
+
+    def ensure_free_credits(self, user_id: str) -> bool:
+        return self.grant_credits(
+            user_id,
+            FREE_GRANT_CREDITS,
+            kind="purchased",
+            type="free_grant",
+            reference=f"{FREE_GRANT_REFERENCE}:{user_id}",
+            description="Complimentary investigation credits",
+        )
+
+    def get_plan(self, user_id: str) -> str:
+        if self.sb is None:
+            return self._plans.get(user_id, "free")
+        try:
+            resp = (
+                self.sb.table("user_profiles")
+                .select("plan")
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+            rows = resp.data or []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to read plan for %s: %s", user_id, exc)
+            return "free"
+        if not rows:
+            return "free"
+        plan = rows[0].get("plan") or "free"
+        return plan if plan in ALLOWED_PLANS else "free"
+
+    def set_plan(self, user_id: str, plan: str) -> bool:
+        if plan not in ALLOWED_PLANS:
+            return False
+        if self.sb is None:
+            self._plans[user_id] = plan
+            return True
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            resp = (
+                self.sb.table("user_profiles")
+                .update({"plan": plan, "updated_at": now})
+                .eq("user_id", user_id)
+                .execute()
+            )
+            if resp.data:
+                return True
+            try:
+                self.sb.table("user_profiles").insert(
+                    {
+                        "user_id": user_id,
+                        "plan": plan,
+                        "free_light_used": False,
+                        "updated_at": now,
+                    }
+                ).execute()
+                return True
+            except Exception:
+                retry = (
+                    self.sb.table("user_profiles")
+                    .update({"plan": plan, "updated_at": now})
+                    .eq("user_id", user_id)
+                    .execute()
+                )
+                return bool(retry.data)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to set plan for %s: %s", user_id, exc)
+            return False
 
     def has_used_free_light(self, user_id: str) -> bool:
         """Whether this account has already claimed its complimentary Light run."""

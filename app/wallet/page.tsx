@@ -40,6 +40,7 @@ type WalletData = {
   total: number;
   mode_costs: ModeCosts;
   free_light_available: boolean;
+  plan: "free" | "pay_as_you_go" | "research_pro" | "business" | string;
   summary: Summary;
   subscription: Subscription | null;
   researches_completed: number;
@@ -120,6 +121,13 @@ const statusClass = (status: string) => {
   }
   return "wl-status warn";
 };
+const planLabel = (plan: string | undefined) =>
+  ({
+    free: "Free plan",
+    pay_as_you_go: "Pay as you go",
+    research_pro: "Research Pro",
+    business: "Business",
+  })[plan || "free"] || "Free plan";
 
 function Skeleton() {
   return (
@@ -330,11 +338,13 @@ export default function Wallet() {
   const maxUnit = tiers.length ? Math.max(...tiers.map((t) => t.unit_price)) : 1;
   const discount = quote ? Math.max(0, Math.round((1 - quote.unit_price / maxUnit) * 100)) : 0;
   const minCredits = pricing?.pay_as_you_go?.min_purchase ?? 5;
-  const currentTier = sub
-    ? sub.plan
-    : (wallet?.purchased_credits ?? 0) > 0 || (summary?.purchased_total ?? 0) > 0
-      ? "pay_as_you_go"
-      : "free";
+  const currentTier =
+    wallet?.plan ??
+    (sub
+      ? sub.plan
+      : (summary?.purchased_total ?? 0) > 0
+        ? "pay_as_you_go"
+        : "free");
   const txTotal = txs?.total ?? 0;
   const pages = Math.max(1, Math.ceil(txTotal / PAGE_SIZE));
 
@@ -419,7 +429,7 @@ export default function Wallet() {
                     <p className="intro">Where your available credits come from.</p>
                   </div>
                   <span className="pill">
-                    <i />{wallet.free_light_available ? "Free Light available" : "Free Light used"}
+                    <i />{planLabel(wallet.plan)}
                   </span>
                 </div>
                 <div className="wl-split"><span>Subscription credits</span><b>{wallet.subscription_credits}</b></div>
@@ -619,7 +629,7 @@ export default function Wallet() {
                 <span className="kicker mono">01 / Free</span>
                 <span className="name">Explore</span>
                 <span className="price">$0<small> / forever</small></span>
-                <p>One complimentary Light investigation, then pay as you go.</p>
+                <p>Complimentary credits for one investigation in any mode, then pay as you go.</p>
                 {currentTier === "free" ? (
                   <span className="now">Current plan</span>
                 ) : (

@@ -15,7 +15,7 @@ from verdict.pipeline import ResearchResult
 def client(monkeypatch):
     monkeypatch.setattr(web_module, "DEV_AUTH", True)
     # The credit service is module-level; clear its in-memory state so each test
-    # starts with an unused free Light grant and an empty wallet.
+    # starts with an empty wallet and no plan registration.
     svc = web_module.credit_service
     svc._wallets.clear()
     svc._free_claims.clear()
@@ -120,7 +120,7 @@ def test_queue_failure_refunds_reservation(client, monkeypatch):
         headers=AUTH,
     )
     assert res.status_code == 500
-    assert svc.get_wallet("test-user").total == 5
+    assert svc.get_wallet("test-user").total == 8
     assert not any(r.get("status") == "held" for r in svc._reservations.values())
 
 
@@ -138,7 +138,7 @@ def test_stale_reservation_sweep_refunds_after_timeout(client, monkeypatch):
     )
     assert res.status_code == 202
     job_id = res.get_json()["id"]
-    assert svc.get_wallet("test-user").total == 3
+    assert svc.get_wallet("test-user").total == 6
 
     svc._reservations[job_id]["created_at"] = time.time() - 1000
     monkeypatch.delenv("VERDICT_CRON_SECRET", raising=False)
@@ -148,7 +148,7 @@ def test_stale_reservation_sweep_refunds_after_timeout(client, monkeypatch):
         "/api/admin/sweep-reservations", headers={"X-Cron-Secret": "cron-secret"}
     )
     assert res.get_json()["released"] == 1
-    assert svc.get_wallet("test-user").total == 5
+    assert svc.get_wallet("test-user").total == 8
 
 
 def test_poll_since_returns_only_new_steps(client, monkeypatch):
@@ -271,16 +271,37 @@ def test_job_is_private_to_its_owner(client, monkeypatch):
     assert res.status_code == 404
 
 
-def test_failed_free_investigation_returns_the_grant(client, monkeypatch):
+def test_failed_free_investigation_returns_the_credits(client, monkeypatch):
     def boom(req, settings, progress):
         raise VerdictError("scrape failed")
 
     monkeypatch.setattr(web_module, "run_research", boom)
     headers = {"X-User-Id": "free-user"}
-    job_id = client.post("/api/research", json={"text": "https://a.com"}, headers=headers).get_json()["id"]
+    job_id = client.post(
+        "/api/research", json={"text": "https://a.com", "mode": "deep"}, headers=headers
+    ).get_json()["id"]
     wait_for(client, job_id, headers=headers)
     wallet = client.get("/api/wallet", headers=headers).get_json()
-    assert wallet["free_light_available"] is True
+    assert wallet["total"] == 3
+    assert wallet["summary"]["free_total"] == 3
+    assert wallet["plan"] == "free"
+
+
+def test_first_investigation_can_use_any_mode(client, monkeypatch):
+    def fake(req, settings, progress):
+        return ResearchResult("Deep review", "# Deep review")
+
+    monkeypatch.setattr(web_module, "run_research", fake)
+    headers = {"X-User-Id": "deep-free"}
+    res = client.post(
+        "/api/research", json={"text": "https://a.com", "mode": "deep"}, headers=headers
+    )
+    assert res.status_code == 202
+    data = wait_for(client, res.get_json()["id"], headers=headers)
+    assert data["status"] == "done"
+    wallet = client.get("/api/wallet", headers=headers).get_json()
+    assert wallet["total"] == 0
+    assert wallet["summary"]["free_total"] == 3
 
 
 def test_checkout_reports_missing_configuration_cleanly(client):
@@ -426,7 +447,7 @@ def test_checkout_confirm_after_webhook_does_not_double_grant(client, monkeypatc
     assert res.get_json()["granted"] is False
     assert client.get(
         "/api/wallet", headers={"X-User-Id": "confirm-user"}
-    ).get_json()["purchased_credits"] == 25
+    ).get_json()["purchased_credits"] == 28
 
 
 def _post_event(client, monkeypatch, event):
@@ -478,12 +499,13 @@ def test_webhook_grants_credits_once_and_ignores_replays(client, monkeypatch):
 
     assert _post_event(client, monkeypatch, event).status_code == 200
     wallet = client.get("/api/wallet", headers=headers).get_json()
-    assert wallet["purchased_credits"] == 25
+    assert wallet["purchased_credits"] == 28
+    assert wallet["plan"] == "pay_as_you_go"
 
     # Replaying the same session must not grant again.
     assert _post_event(client, monkeypatch, event).status_code == 200
     wallet = client.get("/api/wallet", headers=headers).get_json()
-    assert wallet["purchased_credits"] == 25
+    assert wallet["purchased_credits"] == 28
 
 
 def test_webhook_failure_releases_claim_and_asks_stripe_to_retry(client, monkeypatch):
@@ -500,7 +522,7 @@ def test_webhook_failure_releases_claim_and_asks_stripe_to_retry(client, monkeyp
     monkeypatch.setattr(web_module.credit_service, "grant_credits", original_grant)
     assert _post_event(client, monkeypatch, event).status_code == 200
     wallet = client.get("/api/wallet", headers={"X-User-Id": "wh-user"}).get_json()
-    assert wallet["purchased_credits"] == 25
+    assert wallet["purchased_credits"] == 28
 
 
 def test_reconcile_grants_paid_pending_payment(client, monkeypatch):
@@ -574,6 +596,7 @@ def test_webhook_subscription_grants_monthly_allowance(client, monkeypatch):
     wallet = client.get("/api/wallet", headers={"X-User-Id": "sub-user"}).get_json()
     # Annual Business still grants 150 for the month, not 1,800 upfront.
     assert wallet["subscription_credits"] == 150
+    assert wallet["plan"] == "business"
 
 
 def test_webhook_renewal_resets_without_rollover(client, monkeypatch):
@@ -596,13 +619,18 @@ def test_webhook_renewal_resets_without_rollover(client, monkeypatch):
     _post_event(client, monkeypatch, event)
     wallet = client.get("/api/wallet", headers=headers).get_json()
     assert wallet["subscription_credits"] == 50  # reset, not 60
-    assert wallet["purchased_credits"] == 4
+    assert wallet["purchased_credits"] == 7
 
 
 def test_webhook_cancellation_keeps_purchased_credits(client, monkeypatch):
     headers = {"X-User-Id": "cancel-user"}
-    web_module.credit_service.add_credits("cancel-user", 50, kind="subscription")
-    web_module.credit_service.add_credits("cancel-user", 12, kind="purchased")
+    svc = web_module.credit_service
+    svc.grant_credits(
+        "cancel-user", 50, kind="subscription", type="subscription_grant", reference="sub_cancel"
+    )
+    svc.grant_credits(
+        "cancel-user", 12, kind="purchased", type="purchase", reference="cs_cancel"
+    )
 
     event = {
         "type": "customer.subscription.deleted",
@@ -611,8 +639,9 @@ def test_webhook_cancellation_keeps_purchased_credits(client, monkeypatch):
     _post_event(client, monkeypatch, event)
     # Cancellation stops future grants; credits already bought remain.
     wallet = client.get("/api/wallet", headers=headers).get_json()
-    assert wallet["purchased_credits"] == 12
+    assert wallet["purchased_credits"] == 15
     assert wallet["subscription_credits"] == 0
+    assert wallet["plan"] == "pay_as_you_go"
 
 
 def test_wallet_exposes_real_ledger_summary(client, monkeypatch):
@@ -623,8 +652,9 @@ def test_wallet_exposes_real_ledger_summary(client, monkeypatch):
         _credit_purchase_event(session_id="cs_overview", quantity=12, user="overview-user"),
     )
     body = client.get("/api/wallet", headers=headers).get_json()
-    assert body["total"] == 12
+    assert body["total"] == 15
     assert body["summary"]["purchased_total"] == 12
+    assert body["summary"]["free_total"] == 3
     assert body["subscription"] is None
     assert body["researches_completed"] == 0
 
