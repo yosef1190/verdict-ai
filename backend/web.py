@@ -541,6 +541,13 @@ def _sync_plan_after_subscription_end(user_id: str | None) -> None:
     credit_service.set_plan(user_id, plan)
 
 
+def _ensure_free_credits(user_id: str) -> None:
+    try:
+        credit_service.ensure_free_credits(user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not grant complimentary credits to %s: %s", user_id, exc)
+
+
 def _apply_stripe_subscription(state: dict, user_id: str | None = None) -> None:
     """Persist the authoritative Stripe subscription state."""
     if sb is None:
@@ -845,7 +852,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         if user is None:
             return jsonify(error="Please log in."), 401
         user_id = user["id"]
-        credit_service.ensure_free_credits(user_id)
+        _ensure_free_credits(user_id)
         balance = credit_service.get_wallet(user_id)
         return jsonify(
             subscription_credits=balance.subscription_credits,
@@ -918,7 +925,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify(error="Paste a product URL."), 400
 
         user_id = user["id"]
-        credit_service.ensure_free_credits(user_id)
+        _ensure_free_credits(user_id)
         cost = MODE_COST[mode]
         job_id = uuid4().hex
 

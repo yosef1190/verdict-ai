@@ -97,8 +97,8 @@ const STATUSES = ["completed", "pending", "failed", "reversed"] as const;
 
 async function api(path: string, init: RequestInit = {}) {
   const { res, body, error } = await authFetch(path, init);
-  if (error) {
-    throw new Error(body?.error || "Please log in to continue.");
+  if (error || !res?.ok) {
+    throw new Error(body?.error || `Request failed (${res?.status ?? "unknown"})`);
   }
   return body;
 }
@@ -447,7 +447,7 @@ export default function Wallet() {
                 <div className="wl-costs">
                   {(["light", "medium", "deep"] as const).map((mode) => (
                     <div key={mode}>
-                      <b>{wallet.mode_costs[mode] ?? (mode === "light" ? 1 : mode === "medium" ? 2 : 3)} cr</b>
+                      <b>{wallet.mode_costs?.[mode] ?? (mode === "light" ? 1 : mode === "medium" ? 2 : 3)} cr</b>
                       <span>{mode[0].toUpperCase() + mode.slice(1)} research</span>
                     </div>
                   ))}

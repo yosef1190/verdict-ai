@@ -287,6 +287,16 @@ def test_failed_free_investigation_returns_the_credits(client, monkeypatch):
     assert wallet["plan"] == "free"
 
 
+def test_wallet_still_loads_if_free_grant_fails(client, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("grant rpc unavailable")
+
+    monkeypatch.setattr(web_module.credit_service, "ensure_free_credits", boom)
+    res = client.get("/api/wallet", headers=AUTH)
+    assert res.status_code == 200
+    assert res.get_json()["mode_costs"]["light"] == 1
+
+
 def test_first_investigation_can_use_any_mode(client, monkeypatch):
     def fake(req, settings, progress):
         return ResearchResult("Deep review", "# Deep review")
