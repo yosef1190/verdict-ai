@@ -487,6 +487,23 @@ def _credit_purchase_event(session_id="cs_test_1", quantity=25, user="wh-user", 
     }
 
 
+def test_unhandled_payment_intent_with_empty_metadata_is_acknowledged(client, monkeypatch):
+    def fail_claim(*args, **kwargs):
+        raise AssertionError("unhandled events must not touch webhook storage")
+
+    monkeypatch.setattr(web_module, "_claim_webhook_event", fail_claim)
+    event = {
+        "id": "evt_3UhxfTBNZEPHrS9t0wOCtKBG",
+        "type": "payment_intent.succeeded",
+        "data": {"object": {"id": "pi_unrelated", "metadata": {}}},
+    }
+
+    res = _post_event(client, monkeypatch, event)
+
+    assert res.status_code == 200
+    assert res.get_json() == {"ok": True}
+
+
 def test_webhook_claim_missing_rpc_fails_closed(monkeypatch):
     class MissingRPC:
         def __call__(self, name, params):

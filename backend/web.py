@@ -84,6 +84,15 @@ PLAN_PRICES = {
 
 _webhook_events: set[str] = set()
 _webhook_lock = threading.Lock()
+_HANDLED_WEBHOOK_EVENTS = frozenset(
+    {
+        "checkout.session.completed",
+        "invoice.paid",
+        "invoice.payment_failed",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+    }
+)
 
 
 def _iso(value: object) -> str | None:
@@ -1362,9 +1371,13 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify(error="Invalid signature"), 400
 
         event_type = event.get("type", "")
+        event_id = event.get("id") or ""
+        if event_type not in _HANDLED_WEBHOOK_EVENTS:
+            logger.info("Ignoring Stripe webhook event %s (%s)", event_id, event_type)
+            return jsonify(ok=True)
+
         data = (event.get("data") or {}).get("object") or {}
         metadata = data.get("metadata") or {}
-        event_id = event.get("id") or ""
 
         try:
             claimed = _claim_webhook_event(event_id, event_type)
