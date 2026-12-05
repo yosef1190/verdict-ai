@@ -1370,6 +1370,8 @@ def create_app(settings: Settings | None = None) -> Flask:
         if event is None:
             return jsonify(error="Invalid signature"), 400
 
+        if hasattr(event, "to_dict"):
+            event = event.to_dict()
         event_type = event.get("type", "")
         event_id = event.get("id") or ""
         if event_type not in _HANDLED_WEBHOOK_EVENTS:
