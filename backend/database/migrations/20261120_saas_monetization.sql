@@ -205,16 +205,28 @@ END $$;
 
 -- ============================================================================
 -- Investigation mode columns on the existing research_jobs table
+-- ----------------------------------------------------------------------------
+-- research_jobs is created outside these migrations, so guard the change: a
+-- missing table used to abort the whole script and roll back the wallet tables
+-- and credit functions above. Skipping is safe — job persistence is optional.
 -- ============================================================================
-ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS mode TEXT DEFAULT 'light';
-ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS cost INTEGER DEFAULT 1;
-ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS stage_timings JSONB DEFAULT '{}';
-ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS metrics JSONB DEFAULT '{}';
+DO $$
+BEGIN
+    IF to_regclass('public.research_jobs') IS NULL THEN
+        RAISE NOTICE 'research_jobs does not exist; skipping its monetization columns';
+        RETURN;
+    END IF;
 
-COMMENT ON COLUMN research_jobs.mode IS 'Research depth: light | medium | deep';
-COMMENT ON COLUMN research_jobs.cost IS 'Credit cost of this investigation';
-COMMENT ON COLUMN research_jobs.stage_timings IS 'Measured stage durations (seconds) for the performance report';
-COMMENT ON COLUMN research_jobs.metrics IS 'Counts: search queries, sources found/accepted/rejected, retries, API failures';
+    ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS mode TEXT DEFAULT 'light';
+    ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS cost INTEGER DEFAULT 1;
+    ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS stage_timings JSONB DEFAULT '{}';
+    ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS metrics JSONB DEFAULT '{}';
+
+    COMMENT ON COLUMN research_jobs.mode IS 'Research depth: light | medium | deep';
+    COMMENT ON COLUMN research_jobs.cost IS 'Credit cost of this investigation';
+    COMMENT ON COLUMN research_jobs.stage_timings IS 'Measured stage durations (seconds) for the performance report';
+    COMMENT ON COLUMN research_jobs.metrics IS 'Counts: search queries, sources found/accepted/rejected, retries, API failures';
+END $$;
 -- ============================================================================
 -- Atomic credit operations
 -- ----------------------------------------------------------------------------

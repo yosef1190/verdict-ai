@@ -24,9 +24,21 @@
 -- updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 
 -- Index for fast lookups by user and status
-CREATE INDEX idx_research_jobs_user_status ON research_jobs(user_id, status);
 -- Index for lookups by job ID
-CREATE INDEX idx_research_jobs_id ON research_jobs(id);
-
 -- Comment explaining the table
-COMMENT ON TABLE research_jobs IS 'Stores research job records for Vercel-deployed Verdict backend. RLS ensures users can only access their own jobs.';
+--
+-- research_jobs is created outside these migrations. Guard the statements so
+-- this file is runnable on a project where the table has not been created yet
+-- instead of failing.
+DO $$
+BEGIN
+    IF to_regclass('public.research_jobs') IS NULL THEN
+        RAISE NOTICE 'research_jobs does not exist; skipping its indexes';
+        RETURN;
+    END IF;
+
+    CREATE INDEX IF NOT EXISTS idx_research_jobs_user_status ON research_jobs(user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_research_jobs_id ON research_jobs(id);
+
+    COMMENT ON TABLE research_jobs IS 'Stores research job records for Vercel-deployed Verdict backend. RLS ensures users can only access their own jobs.';
+END $$;

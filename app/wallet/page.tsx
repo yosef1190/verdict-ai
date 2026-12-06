@@ -441,7 +441,9 @@ export default function Wallet() {
         )}
 
         {!wallet ? (
-          <Skeleton />
+          // A failed load shows the banner above; a skeleton would look like an
+          // endless loading state that "Try again" never resolves.
+          error ? null : <Skeleton />
         ) : (
           <>
             <section className="wl-overview" aria-label="Wallet overview">

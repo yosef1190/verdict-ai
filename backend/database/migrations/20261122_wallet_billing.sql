@@ -119,3 +119,8 @@ $$;
 
 REVOKE ALL ON FUNCTION verdict_grant_credits(UUID, INTEGER, TEXT, TEXT, TEXT, BOOLEAN, INTEGER, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION verdict_claim_webhook_event(TEXT, TEXT) FROM PUBLIC;
+
+-- Make the new tables and functions visible to PostgREST immediately. Without
+-- this, a fresh apply can still answer PGRST205/PGRST202 from a stale schema
+-- cache until the project is reloaded.
+NOTIFY pgrst, 'reload schema';
