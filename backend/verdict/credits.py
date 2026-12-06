@@ -29,6 +29,47 @@ FREE_GRANT_REFERENCE = "free-signup-grant"
 ALLOWED_PLANS = {"free", "pay_as_you_go", "research_pro", "business"}
 
 
+STORE_REASON_UNAVAILABLE = "unavailable"
+STORE_REASON_MISSING_SCHEMA = "missing_schema"
+STORE_REASON_AUTH = "auth"
+
+_SCHEMA_ERROR_MARKERS = (
+    "pgrst202",  # PostgREST: function not found in the schema cache
+    "pgrst205",  # PostgREST: table not found in the schema cache
+    "42p01",  # Postgres: relation does not exist
+    "42883",  # Postgres: function does not exist
+    "could not find the table",
+    "could not find the function",
+    "schema cache",
+)
+_AUTH_ERROR_MARKERS = (
+    "invalid api key",
+    "no api key",
+    "jwt",
+    "unauthorized",
+    "permission denied",
+    "row-level security",
+)
+
+
+def store_error_reason(exc: BaseException) -> str:
+    """Classify a credit-store failure into a safe, non-secret category.
+
+    The raw PostgREST/Supabase error can name tables, project refs and error
+    codes, so it is never returned to the browser. This coarse reason is enough
+    for an operator to know whether the database schema is missing, the
+    credentials are wrong, or the store is simply unreachable.
+    """
+    code = str(getattr(exc, "code", "") or "")
+    detail = getattr(exc, "message", "") or ""
+    text = f"{code} {detail} {exc}".lower()
+    if any(marker in text for marker in _SCHEMA_ERROR_MARKERS):
+        return STORE_REASON_MISSING_SCHEMA
+    if code in ("401", "403") or any(marker in text for marker in _AUTH_ERROR_MARKERS):
+        return STORE_REASON_AUTH
+    return STORE_REASON_UNAVAILABLE
+
+
 class CreditStoreError(RuntimeError):
     """Raised when the credit store cannot be read.
 
@@ -37,10 +78,20 @@ class CreditStoreError(RuntimeError):
     browser. Callers that can tolerate a missing read (background work) keep
     the historical zero fallback; user-facing endpoints should pass
     ``strict=True`` and report a real error instead of a fake empty wallet.
+
+    ``reason`` is a coarse category (``missing_schema``, ``auth``,
+    ``unavailable``) safe to expose so an outage can be diagnosed without
+    leaking the underlying error.
     """
 
-    def __init__(self, message: str = "The credit store is temporarily unavailable.") -> None:
+    def __init__(
+        self,
+        message: str = "The credit store is temporarily unavailable.",
+        *,
+        reason: str = STORE_REASON_UNAVAILABLE,
+    ) -> None:
         super().__init__(message)
+        self.reason = reason
 
 
 class InsufficientCredits(Exception):
@@ -109,7 +160,7 @@ class CreditService:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to read wallet for %s: %s", user_id, exc)
             if strict:
-                raise CreditStoreError() from exc
+                raise CreditStoreError(reason=store_error_reason(exc)) from exc
             return WalletBalance(0, 0)
 
         if not rows:
@@ -171,7 +222,7 @@ class CreditService:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to read plan for %s: %s", user_id, exc)
             if strict:
-                raise CreditStoreError() from exc
+                raise CreditStoreError(reason=store_error_reason(exc)) from exc
             return "free"
         if not rows:
             return "free"
@@ -685,7 +736,7 @@ class CreditService:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to summarise ledger for %s: %s", user_id, exc)
                 if strict:
-                    raise CreditStoreError() from exc
+                    raise CreditStoreError(reason=store_error_reason(exc)) from exc
                 rows = []
 
         summary = {

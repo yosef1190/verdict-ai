@@ -35,7 +35,12 @@ except Exception:  # pragma: no cover
 
 from verdict import __version__
 from verdict.config import Settings
-from verdict.credits import CreditService, InsufficientCredits, MODE_COST
+from verdict.credits import (
+    CreditService,
+    InsufficientCredits,
+    MODE_COST,
+    store_error_reason,
+)
 from verdict.errors import VerdictError
 from verdict.payments import PaymentNotConfigured, PaymentService
 from verdict.pipeline import RESEARCH_MODES, ResearchRequest, run_research
@@ -909,6 +914,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                         "store is unavailable. Please try again in a moment."
                     ),
                     code="wallet_unavailable",
+                    reason=getattr(exc, "reason", None) or store_error_reason(exc),
                 ),
                 503,
             )
@@ -1000,6 +1006,19 @@ def create_app(settings: Settings | None = None) -> Flask:
                 available=exc.available,
                 mode=mode,
             ), 402
+        except Exception as exc:  # noqa: BLE001 - no credits were reserved
+            logger.exception("Credit reservation failed for %s", user_id)
+            return (
+                jsonify(
+                    error=(
+                        "Research cannot start right now because the credit store is "
+                        "unavailable. No credits were used. Please try again in a moment."
+                    ),
+                    code="credit_store_unavailable",
+                    reason=getattr(exc, "reason", None) or store_error_reason(exc),
+                ),
+                503,
+            )
 
         with jobs_lock:
             jobs[job_id] = job
@@ -1183,7 +1202,26 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify(error="This checkout is not paid yet."), 409
         if metadata.get("user_id") != user["id"]:
             return jsonify(error="This checkout does not belong to this account."), 403
-        result = _process_checkout_session(session)
+        try:
+            result = _process_checkout_session(session)
+        except Exception as exc:  # noqa: BLE001 - the credit store is the fallible part
+            # Stripe has already taken the money, so a database failure must not
+            # become an opaque HTML 500. Report it as JSON and let the page retry:
+            # granting is idempotent on the Stripe session id, so the retry can
+            # never double-credit the purchase.
+            logger.exception("Checkout confirmation failed for %s", session_id)
+            return (
+                jsonify(
+                    error=(
+                        "Your payment went through, but the credits could not be added "
+                        "yet because the credit store is unavailable. Reload this page "
+                        "in a moment; the same purchase can only be credited once."
+                    ),
+                    code="credit_store_unavailable",
+                    reason=getattr(exc, "reason", None) or store_error_reason(exc),
+                ),
+                503,
+            )
         if result.get("error"):
             return jsonify(error=result["error"]), 400
         wallet = credit_service.get_wallet(user["id"])

@@ -106,13 +106,18 @@ async function api(path: string, init: RequestInit = {}) {
   if (error || !res?.ok) {
     const status = res?.status;
     const serverMessage = typeof body?.error === "string" ? body.error : "";
+    // A missing billing schema is an operator problem, not a transient outage.
+    const hint =
+      body?.reason === "missing_schema"
+        ? " The billing database has not been initialized yet."
+        : "";
     const message =
-      serverMessage ||
-      (status ? STATUS_MESSAGES[status] : "") ||
-      (status && status >= 500
-        ? "The billing service is temporarily unavailable. Please try again in a moment."
-        : "") ||
-      `Request failed (${status ?? "unknown"})`;
+      (serverMessage ||
+        (status ? STATUS_MESSAGES[status] : "") ||
+        (status && status >= 500
+          ? "The billing service is temporarily unavailable. Please try again in a moment."
+          : "") ||
+        `Request failed (${status ?? "unknown"})`) + hint;
     throw new Error(message);
   }
   return body;

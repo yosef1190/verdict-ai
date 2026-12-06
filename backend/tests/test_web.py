@@ -831,6 +831,64 @@ def test_wallet_returns_503_when_subscription_read_fails(client, monkeypatch):
     assert res.get_json()["code"] == "wallet_unavailable"
 
 
+def test_wallet_503_reports_a_safe_failure_reason(client, monkeypatch):
+    from verdict.credits import CreditStoreError
+
+    def boom(*args, **kwargs):
+        raise CreditStoreError(
+            "raw PGRST205: Could not find the table 'public.credit_wallets'",
+            reason="missing_schema",
+        )
+
+    monkeypatch.setattr(web_module.credit_service, "get_wallet", boom)
+    res = client.get("/api/wallet", headers=AUTH)
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["code"] == "wallet_unavailable"
+    assert body["reason"] == "missing_schema"
+    assert "PGRST" not in res.get_data(as_text=True)
+
+
+def test_checkout_confirm_returns_json_503_when_the_credit_store_fails(client, monkeypatch):
+    session = _confirm_session(session_id="cs_store_down")
+    monkeypatch.setattr(
+        web_module.payment_service,
+        "retrieve_checkout_session",
+        lambda session_id: session if session_id == session["id"] else None,
+    )
+
+    def boom(*args, **kwargs):
+        raise RuntimeError(
+            "Could not find the function public.verdict_grant_credits in the schema cache"
+        )
+
+    monkeypatch.setattr(web_module.credit_service, "grant_credits", boom)
+    res = client.post(
+        "/api/checkout/confirm",
+        json={"session_id": session["id"]},
+        headers={"X-User-Id": "confirm-user"},
+    )
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["code"] == "credit_store_unavailable"
+    assert body["reason"] == "missing_schema"
+    assert "reload this page" in body["error"].lower()
+    # The raw PostgREST failure must never leak to the browser.
+    assert "verdict_grant_credits" not in res.get_data(as_text=True)
+
+
+def test_research_reports_unavailable_credit_store_without_a_500_page(client, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("Could not find the function public.verdict_reserve_credits")
+
+    monkeypatch.setattr(web_module.credit_service, "reserve", boom)
+    res = client.post(
+        "/api/research", json={"text": "https://shop.example/p"}, headers=AUTH
+    )
+    assert res.status_code == 503
+    assert res.get_json()["code"] == "credit_store_unavailable"
+
+
 def test_wallet_initializes_complimentary_credits_for_a_new_user(client):
     wallet = client.get("/api/wallet", headers={"X-User-Id": "brand-new"}).get_json()
     assert wallet["total"] == 3

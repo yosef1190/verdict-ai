@@ -381,3 +381,28 @@ def test_plan_read_failure_is_strict_when_asked():
     with pytest.raises(CreditStoreError):
         svc.get_plan("u-store", strict=True)
     assert svc.get_plan("u-store") == "free"
+
+
+def test_missing_table_failure_is_reported_as_missing_schema():
+    svc = CreditService(
+        _FailingClient(
+            RuntimeError("PGRST205: Could not find the table 'public.credit_wallets' in the schema cache")
+        )
+    )
+    with pytest.raises(CreditStoreError) as excinfo:
+        svc.get_wallet("u-store", strict=True)
+    assert excinfo.value.reason == "missing_schema"
+
+
+def test_auth_failure_is_reported_as_an_auth_problem():
+    svc = CreditService(_FailingClient(RuntimeError("Invalid API key")))
+    with pytest.raises(CreditStoreError) as excinfo:
+        svc.wallet_summary("u-store", strict=True)
+    assert excinfo.value.reason == "auth"
+
+
+def test_unreachable_store_falls_back_to_the_generic_reason():
+    svc = CreditService(_FailingClient(RuntimeError("PGRST125: Invalid path specified in request URL")))
+    with pytest.raises(CreditStoreError) as excinfo:
+        svc.get_plan("u-store", strict=True)
+    assert excinfo.value.reason == "unavailable"
