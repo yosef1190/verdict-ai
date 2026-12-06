@@ -95,12 +95,58 @@ const TYPES = [
 ] as const;
 const STATUSES = ["completed", "pending", "failed", "reversed"] as const;
 
+const STATUS_MESSAGES: Record<number, string> = {
+  401: "Please log in again to view your wallet.",
+  403: "You are not authorized to view this wallet.",
+  429: "Too many requests. Please wait a moment and try again.",
+};
+
 async function api(path: string, init: RequestInit = {}) {
   const { res, body, error } = await authFetch(path, init);
   if (error || !res?.ok) {
-    throw new Error(body?.error || `Request failed (${res?.status ?? "unknown"})`);
+    const status = res?.status;
+    const serverMessage = typeof body?.error === "string" ? body.error : "";
+    const message =
+      serverMessage ||
+      (status ? STATUS_MESSAGES[status] : "") ||
+      (status && status >= 500
+        ? "The billing service is temporarily unavailable. Please try again in a moment."
+        : "") ||
+      `Request failed (${status ?? "unknown"})`;
+    throw new Error(message);
   }
   return body;
+}
+
+const asNumber = (value: unknown, fallback = 0): number =>
+  typeof value === "number" && Number.isFinite(value) ? value : fallback;
+
+/** Fill in missing/malformed wallet fields so rendering cannot crash. */
+function normalizeWallet(raw: unknown): WalletData {
+  const w = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const costs = (w.mode_costs && typeof w.mode_costs === "object" ? w.mode_costs : {}) as Record<string, unknown>;
+  const summary = (w.summary && typeof w.summary === "object" ? w.summary : {}) as Record<string, unknown>;
+  return {
+    subscription_credits: asNumber(w.subscription_credits),
+    purchased_credits: asNumber(w.purchased_credits),
+    total: asNumber(w.total),
+    mode_costs: {
+      light: asNumber(costs.light, 1),
+      medium: asNumber(costs.medium, 2),
+      deep: asNumber(costs.deep, 3),
+    },
+    free_light_available: Boolean(w.free_light_available),
+    plan: typeof w.plan === "string" ? w.plan : "free",
+    summary: {
+      purchased_total: asNumber(summary.purchased_total),
+      subscription_total: asNumber(summary.subscription_total),
+      free_total: asNumber(summary.free_total),
+      consumed: asNumber(summary.consumed),
+      refunded: asNumber(summary.refunded),
+    },
+    subscription: w.subscription && typeof w.subscription === "object" ? (w.subscription as Subscription) : null,
+    researches_completed: asNumber(w.researches_completed),
+  };
 }
 
 const money = (cents: number | null | undefined, currency = "usd") =>
@@ -197,8 +243,8 @@ export default function Wallet() {
       try {
         const [wRes, pRes] = await Promise.all([api("/api/wallet"), api("/api/pricing")]);
         if (!alive) return;
-        setWallet(wRes);
-        setPricing(pRes);
+        setWallet(normalizeWallet(wRes));
+        setPricing(pRes && typeof pRes === "object" ? pRes : null);
       } catch (err: any) {
         if (alive) setError(err.message);
       }
@@ -227,7 +273,14 @@ export default function Wallet() {
     if (typeFilter) params.set("type", typeFilter);
     if (statusFilter) params.set("status", statusFilter);
     api(`/api/transactions?${params}`)
-      .then((body: TxPage) => alive && setTxs(body))
+      .then((body: TxPage) => {
+        if (!alive) return;
+        setTxs(
+          body && Array.isArray(body.transactions)
+            ? body
+            : { transactions: [], total: 0, limit: PAGE_SIZE, offset: 0 }
+        );
+      })
       .catch((err: Error) => alive && setError(err.message));
     return () => {
       alive = false;
@@ -254,7 +307,9 @@ export default function Wallet() {
   }, [pricing, qty]);
 
   useEffect(() => {
-    if (wallet?.subscription) setBillingInterval(wallet.subscription.billing_interval);
+    if (wallet?.subscription?.billing_interval) {
+      setBillingInterval(wallet.subscription.billing_interval);
+    }
   }, [wallet?.subscription?.billing_interval]);
 
   async function buyCredits(quantity: number) {

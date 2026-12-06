@@ -3,9 +3,10 @@
 // Client-side Supabase initialization
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/supabase";
+import { supabaseBaseUrl } from "./supabase-url";
 
 export const supabase = createClient<Database>(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  supabaseBaseUrl(),
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
   {
     auth: {

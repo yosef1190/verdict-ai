@@ -29,6 +29,20 @@ FREE_GRANT_REFERENCE = "free-signup-grant"
 ALLOWED_PLANS = {"free", "pay_as_you_go", "research_pro", "business"}
 
 
+class CreditStoreError(RuntimeError):
+    """Raised when the credit store cannot be read.
+
+    The message is deliberately generic: raw PostgREST/Supabase errors can
+    include table names, project refs and error codes that must never reach the
+    browser. Callers that can tolerate a missing read (background work) keep
+    the historical zero fallback; user-facing endpoints should pass
+    ``strict=True`` and report a real error instead of a fake empty wallet.
+    """
+
+    def __init__(self, message: str = "The credit store is temporarily unavailable.") -> None:
+        super().__init__(message)
+
+
 class InsufficientCredits(Exception):
     """Raised when the user does not have enough credits to start research."""
 
@@ -65,7 +79,14 @@ class CreditService:
 
     # ---------------------------------------------------------------- wallets
 
-    def get_wallet(self, user_id: str) -> WalletBalance:
+    def get_wallet(self, user_id: str, *, strict: bool = False) -> WalletBalance:
+        """Read a wallet.
+
+        ``strict=True`` raises :class:`CreditStoreError` when the database read
+        fails, so an HTTP handler can answer 503 instead of pretending the user
+        has no credits. The default keeps the tolerant behaviour used by
+        background jobs and webhooks.
+        """
         if self.sb is None:
             with self._lock:
                 wallet = self._wallets.get(user_id)
@@ -87,6 +108,8 @@ class CreditService:
             rows = resp.data or []
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to read wallet for %s: %s", user_id, exc)
+            if strict:
+                raise CreditStoreError() from exc
             return WalletBalance(0, 0)
 
         if not rows:
@@ -133,7 +156,7 @@ class CreditService:
             description="Complimentary investigation credits",
         )
 
-    def get_plan(self, user_id: str) -> str:
+    def get_plan(self, user_id: str, *, strict: bool = False) -> str:
         if self.sb is None:
             return self._plans.get(user_id, "free")
         try:
@@ -147,6 +170,8 @@ class CreditService:
             rows = resp.data or []
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to read plan for %s: %s", user_id, exc)
+            if strict:
+                raise CreditStoreError() from exc
             return "free"
         if not rows:
             return "free"
@@ -505,11 +530,22 @@ class CreditService:
                         return False
                     self._granted_refs.add(key)
                 wallet = self._wallets.setdefault(user_id, WalletBalance(0, 0))
+                before = wallet.total
                 if kind == "subscription":
                     wallet.subscription_credits += amount
                 else:
                     wallet.purchased_credits += amount
-                return True
+            # Mirror the database path so the in-memory dev store produces the
+            # same lifetime ledger summary as production.
+            self._ledger(
+                user_id=user_id,
+                type=type,
+                amount=amount,
+                payment_reference=payment_reference,
+                balance_before=before,
+                balance_after=wallet.total,
+            )
+            return True
 
         if idempotent_on_reference and payment_reference:
             try:
@@ -632,7 +668,7 @@ class CreditService:
         )
         return True
 
-    def wallet_summary(self, user_id: str) -> dict[str, int]:
+    def wallet_summary(self, user_id: str, *, strict: bool = False) -> dict[str, int]:
         """Lifetime credit totals calculated from the immutable ledger."""
         if self.sb is None:
             rows = self._ledger_rows.get(user_id, [])
@@ -648,6 +684,8 @@ class CreditService:
                 rows = resp.data or []
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to summarise ledger for %s: %s", user_id, exc)
+                if strict:
+                    raise CreditStoreError() from exc
                 rows = []
 
         summary = {

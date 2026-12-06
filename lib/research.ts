@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
+import { supabaseBaseUrl } from "./supabase-url";
 
 /** URL of the Python research API (Render in production, localhost in dev). */
 export const RESEARCH_API_URL = process.env.RESEARCH_API_URL || "http://localhost:8000";
@@ -10,7 +11,7 @@ export type RelayUser = { id: string; email?: string; token: string };
 export async function requireUser(req: Request): Promise<RelayUser | null> {
   const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
   if (!token) return null;
-  const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+  const sb = createClient(supabaseBaseUrl(), process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data, error } = await sb.auth.getUser(token);
@@ -48,7 +49,26 @@ export async function relay(
       cache: "no-store",
       signal: AbortSignal.timeout(60_000),
     });
-    const body = await res.json().catch(() => ({ error: "Unexpected response from the research service." }));
+    // Read the body as text first so an HTML proxy/error page (bad gateway,
+    // Render restart, etc.) becomes a useful message instead of a JSON parse
+    // error that hides the real status.
+    const raw = await res.text().catch(() => "");
+    let body: unknown = null;
+    try {
+      body = raw ? JSON.parse(raw) : null;
+    } catch {
+      body = null;
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      const detail = res.status ? ` (HTTP ${res.status})` : "";
+      return Response.json(
+        {
+          error: `The research service returned an unreadable response${detail}. Please try again in a moment.`,
+          code: res.ok ? "bad_gateway_response" : "research_service_error",
+        },
+        { status: res.ok ? 502 : res.status },
+      );
+    }
     return Response.json(body, { status: res.status });
   } catch {
     return Response.json(

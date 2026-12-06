@@ -778,3 +778,72 @@ def test_subscription_checkout_accepts_annual_boolean(client):
     )
     # Stripe is not configured in tests, so this is the expected clean refusal.
     assert res.status_code == 503
+
+
+# ------------------------------------------------------------ wallet failures
+
+
+def test_supabase_url_is_normalized_to_the_project_base():
+    normalize = web_module._normalize_supabase_url
+    assert normalize("https://proj.supabase.co") == "https://proj.supabase.co"
+    assert normalize("https://proj.supabase.co/") == "https://proj.supabase.co"
+    assert normalize("https://proj.supabase.co/rest/v1") == "https://proj.supabase.co"
+    assert normalize("https://proj.supabase.co/rest/v1/") == "https://proj.supabase.co"
+    assert normalize("  https://proj.supabase.co/auth/v1  ") == "https://proj.supabase.co"
+    assert normalize("") == ""
+
+
+def test_wallet_returns_503_when_balance_read_fails(client, monkeypatch):
+    from verdict.credits import CreditStoreError
+
+    def boom(*args, **kwargs):
+        raise CreditStoreError()
+
+    monkeypatch.setattr(web_module.credit_service, "get_wallet", boom)
+    res = client.get("/api/wallet", headers=AUTH)
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["code"] == "wallet_unavailable"
+    assert "try again" in body["error"].lower()
+    # The raw PostgREST failure must never leak to the browser.
+    assert "PGRST" not in res.get_data(as_text=True)
+
+
+def test_wallet_returns_503_when_ledger_summary_fails(client, monkeypatch):
+    from verdict.credits import CreditStoreError
+
+    def boom(*args, **kwargs):
+        raise CreditStoreError()
+
+    monkeypatch.setattr(web_module.credit_service, "wallet_summary", boom)
+    res = client.get("/api/wallet", headers=AUTH)
+    assert res.status_code == 503
+    assert res.get_json()["code"] == "wallet_unavailable"
+
+
+def test_wallet_returns_503_when_subscription_read_fails(client, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("subscriptions table unavailable")
+
+    monkeypatch.setattr(web_module, "_subscription_for_user", boom)
+    res = client.get("/api/wallet", headers=AUTH)
+    assert res.status_code == 503
+    assert res.get_json()["code"] == "wallet_unavailable"
+
+
+def test_wallet_initializes_complimentary_credits_for_a_new_user(client):
+    wallet = client.get("/api/wallet", headers={"X-User-Id": "brand-new"}).get_json()
+    assert wallet["total"] == 3
+    assert wallet["summary"]["free_total"] == 3
+    assert wallet["plan"] == "free"
+
+
+def test_wallet_reports_existing_purchased_credits(client):
+    web_module.credit_service.add_credits(
+        "buyer", 7, kind="purchased", type="purchase", payment_reference="cs_test_paid"
+    )
+    wallet = client.get("/api/wallet", headers={"X-User-Id": "buyer"}).get_json()
+    assert wallet["purchased_credits"] == 10  # 7 purchased + 3 complimentary
+    assert wallet["total"] == 10
+    assert wallet["summary"]["purchased_total"] == 7
+    assert wallet["summary"]["free_total"] == 3

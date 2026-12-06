@@ -2,13 +2,45 @@
 
 import { supabase } from "./supabase";
 
+const NETWORK_ERROR = "The server is unreachable. Check your connection and try again.";
+
+function messageForStatus(status: number): string {
+  if (status === 401 || status === 403) {
+    return "Your session is no longer valid. Please log in again.";
+  }
+  if (status === 404) return "This resource was not found.";
+  if (status === 429) return "Too many requests. Please wait a moment and try again.";
+  if (status >= 500) {
+    return `The server could not complete this request (HTTP ${status}). Please try again in a moment.`;
+  }
+  return `Unexpected response from the server (HTTP ${status}). Please try again.`;
+}
+
+/**
+ * Read a response body without ever throwing.
+ *
+ * Proxies and crashes can return HTML or empty bodies. In that case synthesize
+ * a status-based message so the UI can show something useful instead of a
+ * JSON parse error.
+ */
+async function readBody(res: Response): Promise<any> {
+  const raw = await res.text().catch(() => "");
+  if (!raw) return res.ok ? {} : { error: messageForStatus(res.status) };
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { error: messageForStatus(res.status) };
+  }
+}
+
 /**
  * Authenticated fetch helper that:
  * 1. Gets the current session from Supabase
  * 2. Attaches Authorization: Bearer <access_token> to every request
  * 3. On 401, tries one session refresh and retry
  * 4. Returns "session_expired" if refresh fails, "unauthorized" if the retry fails
- * 5. Returns { res, body, error } for consistent handling across the app
+ * 5. Distinguishes network failures ("network") from server failures
+ * 6. Returns { res, body, error } for consistent handling across the app
  */
 export async function authFetch(
   path: string,
@@ -32,14 +64,19 @@ export async function authFetch(
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   // Step 2: Make the request with the Bearer token
-  const res = await fetch(path, {
-    ...init,
-    headers,
-    // Include credentials if needed for cookie-based auth
-    credentials: "include",
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers,
+      // Include credentials if needed for cookie-based auth
+      credentials: "include",
+    });
+  } catch {
+    return { res: null, body: { error: NETWORK_ERROR }, error: "network" };
+  }
 
-  const body = await res.json().catch(() => ({}));
+  const body = await readBody(res);
 
   // Step 3: If 401, try to refresh the session and retry once
   if (res.status === 401) {
@@ -52,12 +89,17 @@ export async function authFetch(
     const newToken = refreshed.session.access_token;
     const retryHeaders = new Headers(init.headers);
     retryHeaders.set("Authorization", `Bearer ${newToken}`);
-    const res2 = await fetch(path, {
-      ...init,
-      headers: retryHeaders,
-      credentials: "include",
-    });
-    const body2 = await res2.json().catch(() => ({}));
+    let res2: Response;
+    try {
+      res2 = await fetch(path, {
+        ...init,
+        headers: retryHeaders,
+        credentials: "include",
+      });
+    } catch {
+      return { res: null, body: { error: NETWORK_ERROR }, error: "network" };
+    }
+    const body2 = await readBody(res2);
 
     if (res2.status === 401) {
       return {

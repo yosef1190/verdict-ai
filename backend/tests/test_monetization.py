@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from verdict.credits import CreditService, InsufficientCredits
+from verdict.credits import CreditService, CreditStoreError, InsufficientCredits
 from verdict.wallet import calculate_price
 
 
@@ -320,3 +320,64 @@ def test_missing_function_fails_closed_instead_of_table_updates():
     client = _FakeSupabase(None, error=error)
     with pytest.raises(RuntimeError, match="Could not find the function"):
         CreditService(client).reserve("u1", "job-4", "light")
+
+
+# ------------------------------------------------- store failures (PGRST125 etc.)
+
+
+class _FailingQuery:
+    """Every chained query call fails the way a bad PostgREST path does."""
+
+    def __init__(self, error):
+        self._error = error
+
+    def select(self, *args, **kwargs):
+        return self
+
+    def eq(self, *args, **kwargs):
+        return self
+
+    def limit(self, *args, **kwargs):
+        return self
+
+    def order(self, *args, **kwargs):
+        return self
+
+    def execute(self):
+        raise self._error
+
+
+class _FailingClient:
+    def __init__(self, error):
+        self._error = error
+
+    def table(self, name):
+        return _FailingQuery(self._error)
+
+
+def test_pgrst125_read_failure_is_not_reported_as_an_empty_wallet():
+    svc = CreditService(
+        _FailingClient(RuntimeError("PGRST125: Invalid path specified in request URL"))
+    )
+    with pytest.raises(CreditStoreError):
+        svc.get_wallet("u-store", strict=True)
+
+
+def test_legacy_callers_keep_the_tolerant_zero_fallback():
+    """Background work still tolerates a read failure, as before."""
+    svc = CreditService(_FailingClient(RuntimeError("PGRST125")))
+    assert svc.get_wallet("u-store").total == 0
+
+
+def test_wallet_summary_failure_is_strict_when_asked():
+    svc = CreditService(_FailingClient(RuntimeError("PGRST125")))
+    with pytest.raises(CreditStoreError):
+        svc.wallet_summary("u-store", strict=True)
+    assert svc.wallet_summary("u-store")["purchased_total"] == 0
+
+
+def test_plan_read_failure_is_strict_when_asked():
+    svc = CreditService(_FailingClient(RuntimeError("PGRST125")))
+    with pytest.raises(CreditStoreError):
+        svc.get_plan("u-store", strict=True)
+    assert svc.get_plan("u-store") == "free"

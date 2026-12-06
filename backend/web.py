@@ -60,7 +60,30 @@ except Exception:  # pragma: no cover
     Client = None  # type: ignore
     create_client = None  # type: ignore
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+
+def _normalize_supabase_url(url: str) -> str:
+    """Return the Supabase project base URL, without a REST/auth path suffix.
+
+    The Supabase clients append ``/rest/v1`` and ``/auth/v1`` themselves. If
+    ``SUPABASE_URL`` already contains one of those paths (or a trailing slash),
+    every request becomes ``.../rest/v1/rest/v1/...`` and PostgREST answers
+    ``PGRST125: Invalid path specified in request URL``. Normalising here makes
+    a dashboard value with a stray suffix work instead of breaking the wallet.
+    """
+    base = (url or "").strip().rstrip("/")
+    for suffix in ("/rest/v1", "/auth/v1", "/storage/v1"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+    return base
+
+
+_RAW_SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_URL = _normalize_supabase_url(_RAW_SUPABASE_URL)
+if SUPABASE_URL != _RAW_SUPABASE_URL.strip().rstrip("/"):
+    logger.warning(
+        "SUPABASE_URL included a REST/auth path; set it to the project base URL "
+        "(https://<project>.supabase.co) in the Render environment."
+    )
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
 if create_client and SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
@@ -298,7 +321,12 @@ def _supabase_record_investigation(job: Job) -> None:
         logger.warning("Failed to record investigation %s: %s", job.id, exc)
 
 
-def _subscription_for_user(user_id: str) -> dict | None:
+def _subscription_for_user(user_id: str, *, strict: bool = False) -> dict | None:
+    """Return the user's current subscription.
+
+    ``strict=True`` re-raises read failures so the wallet endpoint can report
+    them instead of falsely rendering "No subscription" during an outage.
+    """
     if sb is None:
         return None
     try:
@@ -317,6 +345,8 @@ def _subscription_for_user(user_id: str) -> dict | None:
         return rows[0] if rows else None
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to read subscription for %s: %s", user_id, exc)
+        if strict:
+            raise
         return None
 
 
@@ -861,17 +891,36 @@ def create_app(settings: Settings | None = None) -> Flask:
         if user is None:
             return jsonify(error="Please log in."), 401
         user_id = user["id"]
+        # A failed complimentary grant must not hide an otherwise healthy wallet.
         _ensure_free_credits(user_id)
-        balance = credit_service.get_wallet(user_id)
+        try:
+            balance = credit_service.get_wallet(user_id, strict=True)
+            plan = credit_service.get_plan(user_id, strict=True)
+            summary = credit_service.wallet_summary(user_id, strict=True)
+            subscription = _subscription_for_user(user_id, strict=True)
+        except Exception as exc:  # noqa: BLE001
+            # Never answer 200 with zeros when the database read failed: that is
+            # indistinguishable from a real empty balance and hides outages.
+            logger.error("Wallet read failed for %s: %s", user_id, exc)
+            return (
+                jsonify(
+                    error=(
+                        "Your wallet could not be loaded right now because the credit "
+                        "store is unavailable. Please try again in a moment."
+                    ),
+                    code="wallet_unavailable",
+                ),
+                503,
+            )
         return jsonify(
             subscription_credits=balance.subscription_credits,
             purchased_credits=balance.purchased_credits,
             total=balance.total,
             mode_costs=MODE_COST,
-            plan=credit_service.get_plan(user_id),
+            plan=plan,
             free_light_available=False,
-            summary=credit_service.wallet_summary(user_id),
-            subscription=_public_subscription(_subscription_for_user(user_id)),
+            summary=summary,
+            subscription=_public_subscription(subscription),
             researches_completed=_researches_completed(user_id),
         )
 
