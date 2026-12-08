@@ -903,6 +903,8 @@ def create_app(settings: Settings | None = None) -> Flask:
             plan = credit_service.get_plan(user_id, strict=True)
             summary = credit_service.wallet_summary(user_id, strict=True)
             subscription = _subscription_for_user(user_id, strict=True)
+            subscription = _public_subscription(subscription)
+            researches_completed = _researches_completed(user_id)
         except Exception as exc:  # noqa: BLE001
             # Never answer 200 with zeros when the database read failed: that is
             # indistinguishable from a real empty balance and hides outages.
@@ -926,8 +928,8 @@ def create_app(settings: Settings | None = None) -> Flask:
             plan=plan,
             free_light_available=False,
             summary=summary,
-            subscription=_public_subscription(subscription),
-            researches_completed=_researches_completed(user_id),
+            subscription=subscription,
+            researches_completed=researches_completed,
         )
 
     @app.get("/api/transactions")
