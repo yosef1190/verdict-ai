@@ -501,7 +501,11 @@ def _process_checkout_session(data: dict) -> dict:
         return result
 
     if kind == "credits":
-        quantity = int(metadata.get("quantity") or 0)
+        try:
+            quantity = int(metadata.get("quantity") or 0)
+        except (TypeError, ValueError):
+            result["error"] = "This checkout has no credit quantity."
+            return result
         if quantity <= 0:
             result["error"] = "This checkout has no credit quantity."
             return result
@@ -529,6 +533,9 @@ def _process_checkout_session(data: dict) -> dict:
 
     if kind == "subscription":
         plan = metadata.get("plan")
+        if plan not in PLAN_ALLOWANCE:
+            result["error"] = "This checkout has an invalid subscription plan."
+            return result
         interval = metadata.get("interval")
         subscription_id = data.get("subscription")
         result["granted"] = bool(
@@ -1202,7 +1209,8 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify(error="This checkout is not paid yet."), 409
         if metadata.get("kind") == "credits" and status != "paid":
             return jsonify(error="This checkout is not paid yet."), 409
-        if metadata.get("user_id") != user["id"]:
+        owner = metadata.get("user_id") or session.get("client_reference_id")
+        if not owner or owner != user["id"]:
             return jsonify(error="This checkout does not belong to this account."), 403
         try:
             result = _process_checkout_session(session)
@@ -1226,12 +1234,26 @@ def create_app(settings: Settings | None = None) -> Flask:
             )
         if result.get("error"):
             return jsonify(error=result["error"]), 400
-        wallet = credit_service.get_wallet(user["id"])
+        try:
+            wallet = credit_service.get_wallet(user["id"])
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Wallet read failed after checkout confirm for %s", session_id)
+            return (
+                jsonify(
+                    ok=True,
+                    granted=bool(result.get("granted")),
+                    kind=result.get("kind") or "credits",
+                    purchased_credits=None,
+                ),
+                200,
+            )
         return jsonify(
             ok=True,
             granted=bool(result.get("granted")),
             kind=result.get("kind") or "credits",
             purchased_credits=wallet.purchased_credits,
+            subscription_credits=wallet.subscription_credits,
+            total=wallet.total,
         )
 
 

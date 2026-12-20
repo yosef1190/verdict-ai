@@ -323,13 +323,13 @@ export default function PricingPage() {
           <div className="calc-out">
             <p className="kicker mono">Your total</p>
             <p className="total">{quote ? money((quote.total_cents ?? 0) / 100) : "—"}</p>
-            <p className="per">{quote ? `${money(quote.unit_price)} per credit` : "Enter a quantity"}</p>
+            <p className="per">{quote ? `${money(quote.unit_price ?? 0)} per credit` : "Enter a quantity"}</p>
             <div className="rows">
               <div><span>Credits</span><b>{quote?.quantity ?? qty}</b></div>
               <div><span>Unit price</span><b>{quote ? money(quote.unit_price) : "—"}</b></div>
               <div>
                 <span>You save</span>
-                <b className="save">{quote ? `${Math.round((1 - quote.unit_price / maxUnit) * 100)}% vs 5-credit price` : "—"}</b>
+                <b className="save">{quote && quote.unit_price != null ? `${Math.round((1 - quote.unit_price / maxUnit) * 100)}% vs 5-credit price` : "—"}</b>
               </div>
               <div><span>Expires</span><b>Never</b></div>
             </div>

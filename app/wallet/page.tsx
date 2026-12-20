@@ -546,14 +546,14 @@ export default function Wallet() {
                       className={qty === tier.quantity ? "on" : ""}
                       onClick={() => setQty(tier.quantity)}
                     >
-                      {tier.quantity} · ${tier.total.toFixed(2)}
+                      {tier.quantity} · ${tier.total != null ? tier.total.toFixed(2) : "0.00"}
                     </button>
                   ))}
                 </div>
                 <div className="wl-kv">
                   <dt>You pay</dt><dd>{money(quote?.total_cents)}</dd>
                   <dt>Credits received</dt><dd>{quote?.quantity ?? qty}</dd>
-                  <dt>Rate</dt><dd>{quote ? `$${quote.unit_price.toFixed(2)} / credit` : "—"}</dd>
+                  <dt>Rate</dt><dd>{quote && quote.unit_price != null ? `$${quote.unit_price.toFixed(2)} / credit` : "—"}</dd>
                   <dt>Discount</dt><dd>{discount > 0 ? `${discount}% off` : "—"}</dd>
                 </div>
                 <button
