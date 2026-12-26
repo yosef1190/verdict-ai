@@ -105,7 +105,7 @@ class OxylabsClient:
         api_key: str,
         *,
         endpoint: str = OXYLABS_SCRAPE_ENDPOINT,
-        timeout: int = 120,
+        timeout: int = 300,
         retries: int = 2,
     ) -> None:
         if not api_key:

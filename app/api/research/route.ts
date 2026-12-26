@@ -1,6 +1,7 @@
 import { relay, requireUser, unauthorized } from "@/lib/research";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 /** Start a research job. */
 export async function POST(req: Request) {

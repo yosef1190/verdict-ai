@@ -145,6 +145,21 @@ class Job:
         with self.lock:
             if len(self.steps) < MAX_STEPS:
                 self.steps.append(message)
+                steps = list(self.steps)
+            else:
+                steps = None
+        logger.info(
+            "job_progress job_id=%s status=%s elapsed=%.1f step=%s",
+            self.id,
+            self.status,
+            time.time() - self.created,
+            message,
+        )
+        if steps is not None:
+            _supabase_update_job(
+                self.id,
+                {"status": self.status, "progress": steps, "updated_at": "now()"},
+            )
 
     def snapshot(self, since: int = 0) -> dict:
         with self.lock:
@@ -305,6 +320,11 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     def work(job: Job) -> None:
         job.status = "running"
+        _supabase_update_job(
+            job.id,
+            {"status": "running", "updated_at": "now()"},
+        )
+        logger.info("job_started job_id=%s mode=%s", job.id, job.req.mode)
         try:
             result = run_research(job.req, app.config["SETTINGS"], job.progress)
             html = _md.render(result.markdown)
@@ -330,6 +350,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                 }
                 job.status = "done"
         except VerdictError as exc:
+            logger.warning("job_failed job_id=%s error=%s", job.id, str(exc)[:300])
             with job.lock:
                 job.error = str(exc)
                 job.diagnostics = dict(getattr(exc, "diagnostics", {}) or {})
@@ -344,6 +365,12 @@ def create_app(settings: Settings | None = None) -> Flask:
                 job.status = "error"
         finally:
             job.finished = time.time()
+            logger.info(
+                "job_finished job_id=%s status=%s elapsed=%.1f",
+                job.id,
+                job.status,
+                job.finished - job.created,
+            )
             if job.status == "done":
                 _supabase_record_investigation(job)
             if sb is not None:

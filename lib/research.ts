@@ -47,7 +47,7 @@ export async function relay(
       ...rest,
       headers,
       cache: "no-store",
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(120_000),
     });
     // Read the body as text first so an HTML proxy/error page (bad gateway,
     // Render restart, etc.) becomes a useful message instead of a JSON parse

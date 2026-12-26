@@ -90,7 +90,7 @@ class Settings:
     max_chars: int = 30_000
     chunk_size: int = 12_000
     chunk_overlap: int = 600
-    timeout: int = 120
+    timeout: int = 300
     max_workers: int = 3
     report_dir: Path = PROJECT_ROOT / "reports"
 
@@ -159,7 +159,7 @@ class Settings:
                 if max_chars and max_chars > 0
                 else _env_int("VERDICT_MAX_CHARS", 30_000)
             ),
-            timeout=_env_int("VERDICT_TIMEOUT", 120),
+            timeout=_env_int("VERDICT_TIMEOUT", 300),
             max_workers=(
                 max_workers
                 if max_workers and max_workers > 0

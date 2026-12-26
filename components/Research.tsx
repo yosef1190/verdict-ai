@@ -74,16 +74,26 @@ export default function Research() {
     setSteps((s) => [...s.map((x) => ({ ...x, done: true })), { text, done: false }]);
 
   async function poll(id: string): Promise<Report> {
-    let seen = 0, failures = 0;
+    let seen = 0, failures = 0, backoff = 1200;
+    const maxFailures = 15;
     for (;;) {
-      await sleep(1200);
+      await sleep(backoff);
       if (!alive.current) throw new Error("cancelled");
       const { res, body } = await api(`/api/research/jobs/${id}?since=${seen}`);
-      if (!res) { if (++failures >= 5) throw new Error("Lost connection to the server."); continue; }
+      if (!res) {
+        if (++failures >= maxFailures) throw new Error("Lost connection to the server. The research may still be running; check back later.");
+        backoff = Math.min(backoff * 1.5, 10000);
+        continue;
+      }
       if (res.status === 404) throw new Error("This job expired. Please run it again.");
       if (res.status === 401) throw new Error("Your session expired. Please log in again.");
-      if (!res.ok && res.status >= 500) { if (++failures >= 5) throw new Error(body.error || "Lost connection to the server."); continue; }
+      if (!res.ok && res.status >= 500) {
+        if (++failures >= maxFailures) throw new Error(body?.error || "Lost connection to the server.");
+        backoff = Math.min(backoff * 1.5, 10000);
+        continue;
+      }
       failures = 0;
+      backoff = 1200;
       (body.steps || []).forEach((t: string) => addStep(t));
       seen = body.step_count ?? seen;
       if (body.status === "done") return body;

@@ -1,6 +1,7 @@
 import { relay, requireUser, unauthorized } from "@/lib/research";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 /** Poll a research job for progress and the finished report. */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {

@@ -12,6 +12,7 @@ inside its target window (Light < 5 min, Medium < 10 min, Deep < 15 min).
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -48,6 +49,8 @@ from .search import ENGINES, dedupe_key
 from .summarizer import Summarizer
 
 Progress = Callable[[str], None]
+
+logger = logging.getLogger("verdict.pipeline")
 
 
 def _noop(_message: str) -> None:
@@ -588,6 +591,12 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
     mode_cfg = RESEARCH_MODES.get(req.mode, RESEARCH_MODES["light"])
     deadline = started + mode_cfg["target_seconds"]
     diag = InvestigationDiagnostics(mode=req.mode)
+    logger.info(
+        "research_started mode=%s target_seconds=%s timeout_budget=%s",
+        req.mode,
+        mode_cfg["target_seconds"],
+        mode_cfg["target_seconds"],
+    )
 
     def mark(stage: str, begun: float) -> None:
         setattr(timings, stage, time.monotonic() - begun)
@@ -662,6 +671,11 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             diag=diag,
         )
         mark("search_time", _t)
+        logger.info(
+            "search_completed results=%d elapsed=%.1f",
+            len(merged),
+            time.monotonic() - started,
+        )
         diag.results_returned = len(merged)
         if not merged:
             _fail("The search returned no independent results for this product.", diag)
@@ -709,6 +723,12 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             count=scrape_target, run_js=req.render, diag=diag,
         )
         mark("scrape_time", _t)
+        logger.info(
+            "scrape_completed sources=%d failures=%d elapsed=%.1f",
+            len(sources),
+            len(failures),
+            time.monotonic() - started,
+        )
         if not sources:
             _fail(
                 "None of the independent search results could be scraped:\n"
@@ -839,6 +859,12 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         diag.duration_seconds = timings.total_time
         diag.stage_timings = timings.as_dict()
         counts["api_failures"] += llm_failures
+        logger.info(
+            "research_completed mode=%s total_seconds=%.1f sources=%d",
+            req.mode,
+            timings.total_time,
+            len(sources),
+        )
         return ResearchResult(
             topic, markdown, _source_rows(summaries), models,
             mode=req.mode, stage_timings=timings.as_dict(),
