@@ -137,21 +137,141 @@ def finalize_search_query(query: str) -> str:
     return query
 
 
+_QUERY_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("independent_review", "{core} review"),
+    ("professional_testing", "{core} test benchmark"),
+    ("customer_complaints", "{core} problems complaints"),
+    ("community_experience", "{core} site:reddit.com"),
+    ("claims_verification", "{core} specifications verified"),
+    ("reliability_safety", "{core} reliability safety warranty"),
+    ("alternatives", "{core} alternatives comparison"),
+    ("price_value", "{core} price value worth it"),
+)
+
+
+def _core_product_term(source: Source, plan: ResearchPlan | None = None) -> str:
+    """Return a compact product identifier suitable for search queries."""
+
+    candidates: list[tuple[int, str]] = []
+    if plan is not None:
+        for value in (plan.name, " ".join(p for p in (plan.brand, plan.model) if p)):
+            cleaned = clean_product_title(value)
+            if len(cleaned) >= 4 and re.search(r"[A-Za-z]", cleaned):
+                candidates.append((0, cleaned))
+    title = clean_product_title(source.title)
+    if len(title) >= 4 and re.search(r"[A-Za-z]", title) and not _is_store_name(title):
+        candidates.append((1, title))
+    slug = _slug_from_url(source.url)
+    if slug:
+        candidates.append((2, slug))
+
+    if not candidates:
+        return "product"
+    _, best = min(
+        candidates,
+        key=lambda item: (
+            item[0],
+            max(0, len(item[1].split()) - 6) * 10 + len(item[1]),
+        ),
+    )
+    words = best.split()
+    if len(words) > 10:
+        best = " ".join(words[:10])
+    return finalize_search_query(best).removesuffix(" review").strip()
+
+
+def _dedupe_queries(queries: Iterable[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for query in queries:
+        query = " ".join(str(query or "").split()).strip(" \"'`*")
+        if len(query) < 4:
+            continue
+        key = query.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(query)
+    return cleaned
+
+
+def build_research_queries(
+    source: Source,
+    plan: ResearchPlan | None = None,
+    *,
+    keywords: str = "",
+    max_queries: int = 12,
+    min_queries: int = 5,
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Return category-balanced queries and a category -> queries map.
+
+    Guarantees that even a short (Light) investigation covers independent
+    reviews, community/customer feedback, and complaints/benchmarks instead of
+    burning every query on a single retailer or manufacturer phrasing.
+    """
+
+    core = " ".join(keywords.split())[:120].strip() if keywords else _core_product_term(source, plan)
+    core = re.sub(r"\s+reviews?$", "", core, flags=re.I).strip()
+    if not core:
+        core = "product"
+
+    ai_queries = _dedupe_queries(plan.queries) if plan is not None else []
+    generated: list[str] = []
+    categorized: dict[str, list[str]] = {}
+
+    def add(query: str, category: str) -> None:
+        query = finalize_search_query(query)
+        if len(query) > 140:
+            return
+        key = query.casefold()
+        if any(existing.casefold() == key for existing in generated):
+            return
+        generated.append(query)
+        categorized.setdefault(category, []).append(query)
+
+    for query in ai_queries:
+        lowered = query.casefold()
+        if any(marker in lowered for marker in ("reddit", "forum", "community")):
+            category = "community_experience"
+        elif any(marker in lowered for marker in ("complaint", "problem", "issue", "defect", "scam")):
+            category = "customer_complaints"
+        elif any(marker in lowered for marker in ("test", "benchmark", "lab", "measured")):
+            category = "professional_testing"
+        elif any(marker in lowered for marker in ("alternative", " vs ", "compare", "comparison")):
+            category = "alternatives"
+        elif any(marker in lowered for marker in ("price", "value", "worth", "cost")):
+            category = "price_value"
+        elif any(marker in lowered for marker in ("safety", "reliability", "recall", "warranty")):
+            category = "reliability_safety"
+        elif any(marker in lowered for marker in ("spec", "claim", "verify")):
+            category = "claims_verification"
+        else:
+            category = "independent_review"
+        add(query, category)
+
+    for category, template in _QUERY_CATEGORIES:
+        if len(generated) >= max_queries:
+            break
+        if categorized.get(category):
+            continue
+        add(template.format(core=core), category)
+
+    for category, template in _QUERY_CATEGORIES:
+        if len(generated) >= min_queries:
+            break
+        add(template.format(core=core), category)
+
+    return generated[:max_queries], categorized
+
+
 def fallback_research_plan(source: Source) -> ResearchPlan:
-    """Build a research plan without the AI, from title and URL only."""
+    """Build a category-balanced research plan without the AI."""
 
     name = clean_product_title(source.title)
     if not name or _is_store_name(name):
         name = ""
 
-    queries = [fallback_search_query(source)]
-    if name:
-        base = " ".join(name.split())
-        for suffix in ("problems complaints", "scam fake"):
-            variant = " ".join(f"{base} {suffix}".split())[:120].strip()
-            if variant not in queries and re.search(r"[A-Za-z]", variant):
-                queries.append(variant)
-
+    queries, _ = build_research_queries(source, max_queries=8)
     return ResearchPlan(name=name, queries=queries)
 
 

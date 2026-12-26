@@ -24,19 +24,23 @@ from verdict.models import ResearchPlan, SearchResult, Source, SourceSummary
 from verdict.llm import ai_available, build_llm
 from verdict.openrouter_client import fetch_free_models
 from verdict.oxylabs_client import OxylabsClient
+from verdict.evidence import evidence_coverage, strip_invalid_citations, validate_report
+from verdict.pipeline import _evidence_section, select_evidence_sources
 from verdict.product import (
+    build_research_queries,
     fallback_research_plan,
     finalize_search_query,
     same_page,
 )
 from verdict.report import (
     build_raw_report,
+    normalize_report_sections,
     product_sources_markdown,
     report_footer,
     save_report,
     sources_markdown,
 )
-from verdict.search import ENGINES
+from verdict.search import ENGINES, dedupe_key
 from verdict.summarizer import Summarizer
 
 console = Console()
@@ -553,7 +557,7 @@ def run_review_flow(
     summarizer: Summarizer | None = None
     manual_query = str(getattr(args, "keywords", "") or "").strip()
     if manual_query:
-        plan = ResearchPlan(queries=[finalize_search_query(manual_query)])
+        plan = ResearchPlan(name="", queries=[])
     elif args.no_ai:
         plan = fallback_research_plan(product)
     else:
@@ -561,9 +565,9 @@ def run_review_flow(
         with working("AI is analyzing the product details…", args.quiet):
             plan = summarizer.derive_research_plan(product)
 
-    queries = dedupe_queries(plan.queries)
-    if not queries:
-        queries = dedupe_queries(fallback_research_plan(product).queries)
+    queries, _ = build_research_queries(
+        product, plan, keywords=manual_query, max_queries=12, min_queries=8
+    )
     if not queries:
         raise VerdictError(
             "Could not determine what to research about this product. "
@@ -616,9 +620,10 @@ def run_review_flow(
         for result in found:
             if any(same_page(result.url, primary) for primary in primary_urls):
                 continue
-            if result.url in seen_urls:
+            key = dedupe_key(result.url)
+            if not key or key in seen_urls:
                 continue
-            seen_urls.add(result.url)
+            seen_urls.add(key)
             merged.append(result)
             if len(merged) >= limit:
                 break
@@ -628,16 +633,23 @@ def run_review_flow(
             "The search returned no independent results for this product."
         )
 
+    targets, _ = select_evidence_sources(
+        merged,
+        product_name=identity,
+        product_url=product_url,
+        target_count=int(getattr(args, "scrape_count", 5)),
+    )
+
     if not args.quiet:
         print_search_table(
             ", ".join(queries[:3]),
-            merged,
+            targets,
         )
 
     sources, failures = gather_search_sources(
         client,
-        merged,
-        count=int(getattr(args, "scrape_count", 5)),
+        targets,
+        count=len(targets),
         quiet=args.quiet,
         run_js=getattr(args, "render", False),
     )
@@ -666,6 +678,7 @@ def run_review_flow(
     if not summaries:
         raise VerdictError("The AI could not summarize any of the sources.")
 
+    coverage = evidence_coverage(summaries, product_url=product.url or product_url)
     with working("Writing the Verdict report…", args.quiet):
         body = summarizer.build_product_report(
             identity,
@@ -673,11 +686,18 @@ def run_review_flow(
             summaries,
             product_url=product.url or product_url,
             focus=args.focus,
+            coverage=coverage,
         )
+    body, removed = strip_invalid_citations(body, len(summaries))
+    if removed:
+        body += f"\n\n> **Citation check:** removed {removed} citation(s) with no matching source."
+    body, _ = normalize_report_sections(body)
 
     models = sorted({summary.model for summary in summaries if summary.model})
     markdown = (
         body.rstrip()
+        + "\n\n"
+        + _evidence_section(summaries, product.url or product_url)
         + "\n\n"
         + product_sources_markdown(
             product.title or product_url,

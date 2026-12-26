@@ -313,7 +313,15 @@ Do not repeat the same information across multiple sections.
 
 # REQUIRED FINAL REPORT FORMAT
 
-## 🏆 Overall Verdict
+Write all nine numbered sections below, in order. Every factual statement must
+have a citation `[n]` pointing at a source in the provided source list. If a
+section lacks reliable evidence, write exactly:
+"There is insufficient reliable evidence to confidently evaluate this area."
+Never invent a fact, review, test result, complaint, or citation.
+
+---
+
+## 01 — Snapshot · Overall Verdict
 
 **Verdict Score: XX/100**
 
@@ -327,153 +335,95 @@ Do not repeat the same information across multiple sections.
 
 **Confidence: High / Medium / Low**
 
-Write a short 2–4 sentence summary explaining the most important reasons behind the scores. The application calculates the Verdict Score and the three component totals from the JSON block and replaces these XX placeholders, so the prose values are informational only. A low Evidence Strength or Purchasing Confidence should pull the overall verdict down, and the recommendation label must match the calculated Verdict Score band.
+Write a short 2–4 sentence summary explaining the most important reasons behind the scores. The application calculates the Verdict Score and the three component totals from the JSON block and replaces these XX placeholders, so the prose values are informational only. A low Evidence Strength or Purchasing Confidence must pull the overall verdict down. If independent coverage is thin, say the result is inconclusive rather than giving a confident buy/sell verdict.
 
 ---
 
-## 📦 Product Overview
+## 02 — Evidence · Product Overview
 
-Briefly explain:
-
-- What the product is.
-- What it is designed to do.
-- Who it is intended for.
-- The major claims made about it.
-
-Clearly identify company claims where appropriate.
+Briefly explain what the product is, what it is designed to do, who it is for, and the major company claims. Prioritize independent professional reviews and test results here; clearly label manufacturer or retailer statements as claims, not proof.
 
 ---
 
-## ✅ What Looks Good
+## 02b — Strengths · What Looks Good
 
-List the strongest positive findings.
-
-Prioritize:
-
-- Independent evidence.
-- Consistent customer experiences.
-- Verified product strengths.
-
-Explain why each point matters.
+List the strongest positive findings supported by independent evidence or consistent customer experiences, with citations `[n]`.
 
 ---
 
-## ❌ Problems and Red Flags
+## 03 — Customer Voices · What Real Customers Are Saying
 
-Identify:
-
-- Common complaints.
-- Performance problems.
-- Quality concerns.
-- Seller concerns.
-- Suspicious patterns.
-- Other important risks.
-
-Clearly distinguish between:
-
-- Confirmed problems.
-- Repeated customer complaints.
-- Potential concerns requiring more evidence.
-
----
-
-## 🗣️ What Real Customers Are Saying
-
-Summarize major patterns in customer feedback.
-
-Include:
+Summarize major patterns in customer and community feedback (including Reddit or forum reports where available).
 
 ### Common positives
-- [Summary]
+- [Summary with citations]
 
 ### Common complaints
-- [Summary]
+- [Summary with citations]
 
-Do not cherry-pick individual reviews to create a misleading impression.
+Do not cherry-pick individual reviews or treat a retailer product description as customer sentiment.
 
 ---
 
-## 🔍 Claims vs Reality
+## 04 — Verification · Claims vs Reality
 
-Compare major marketing claims with available evidence.
-
-Use a format similar to:
+Compare major marketing claims with independent evidence.
 
 **Claim:** "Provides 12 hours of battery life."
 
-**Evidence:** Independent testing and customer feedback indicate approximately 6–9 hours depending on usage.
+**Evidence:** Independent testing and customer feedback indicate approximately 6–9 hours depending on usage [n].
 
 **Verdict:** Partially supported.
 
-Possible claim verdicts:
-
-- Supported by evidence.
-- Partially supported.
-- Cannot be independently verified.
-- Evidence suggests the claim may be exaggerated.
+Possible claim verdicts: Supported by evidence / Partially supported / Cannot be independently verified / Evidence suggests the claim may be exaggerated. Never assume a claim is false simply because it is unverified.
 
 ---
 
-## 💰 Value for Money
+## 05 — Cost and Value · Value for Money
 
-Evaluate whether the product's price is justified.
-
-Consider:
-
-- Features.
-- Performance.
-- Quality.
-- Competition.
-- Better-value alternatives.
-
-Give a clear conclusion.
+Evaluate whether the product's price is justified by features, performance, quality, competition, and better-value alternatives. Distinguish measured value from marketing claims.
 
 ---
 
-## 🏢 Brand and Seller Trustworthiness
+## 06 — Reliability and Safety · Problems and Red Flags
 
-Analyze:
-
-- Company transparency.
-- Reputation.
-- Customer support.
-- Returns and refunds.
-- Warranty experiences.
-
-Clearly state if there is insufficient information.
+Identify confirmed problems, repeated customer complaints, performance issues, quality-control concerns, safety/recall reports, and seller risks. Clearly distinguish confirmed problems from potential concerns requiring more evidence.
 
 ---
 
-## 🔄 Alternatives
-
-Only include alternatives if enough information is available.
-
-For each alternative, briefly explain:
-
-- Why it may be better.
-- Who should choose it instead.
-
----
-
-## 🎯 Who Should Buy It?
+## 07 — Product Fit · Who Should Buy It?
 
 Describe the type of person who would likely benefit from this product.
 
 ---
 
-## 🚫 Who Should Avoid It?
+## 07b — Brand and Seller Trustworthiness
+
+Analyze company transparency, reputation, customer support, returns/refunds, and warranty experiences. State explicitly if there is insufficient information.
+
+---
+
+## 07c — Alternatives
+
+Only include alternatives if enough information is available. For each, briefly explain why it may be better and who should choose it instead.
+
+---
+
+## 07d — Who Should Avoid It?
 
 Describe situations where the product may not be the best choice.
 
 ---
 
-## 🧠 Final Recommendation
+## 08 — Final Decision · Final Recommendation
 
-Give a clear and practical final answer.
+Give a clear and practical final answer. Do not simply repeat the score. Explain the most important reason someone should buy, avoid, or defer judgment on the product, and state whether the evidence is conclusive.
 
-Do not simply repeat the score.
+---
 
-Explain the most important reason someone should buy or avoid the product.
+## 09 — Evidence Base
+
+State how many independent sources were used, which categories are covered (professional testing, expert reviews, customer/community feedback, manufacturer/retailer claims), and any important gaps or limitations. Do not add new citations here.
 
 ---
 
@@ -496,7 +446,7 @@ Example:
 
 # EXAMPLE OF A GOOD VERDICT REPORT
 
-# 🏆 Overall Verdict
+# 01 — Snapshot · Overall Verdict
 
 **Verdict Score: 78/100**
 
@@ -514,7 +464,7 @@ This product appears to offer strong performance and generally positive customer
 
 ---
 
-## 📦 Product Overview
+## 02 — Evidence · Product Overview
 
 This product is designed for everyday users looking for a balance between performance and affordability. The manufacturer claims that it provides premium performance, durable construction, and long-lasting reliability.
 
@@ -522,7 +472,7 @@ Some of these claims are supported by positive customer and reviewer feedback, w
 
 ---
 
-## ✅ What Looks Good
+## 02b — Strengths · What Looks Good
 
 - **Strong day-to-day performance:** Multiple reviewers and customers report that the product performs well for its intended purpose.
 - **Good feature set for the price:** The available evidence suggests that it offers competitive features compared with similarly priced products.
@@ -530,7 +480,7 @@ Some of these claims are supported by positive customer and reviewer feedback, w
 
 ---
 
-## ❌ Problems and Red Flags
+## 06 — Reliability and Safety · Problems and Red Flags
 
 - **Durability concerns:** Multiple customers reported reliability problems after extended use.
 - **Customer support complaints:** Some users reported slow responses and difficulty resolving problems.
@@ -540,7 +490,7 @@ These concerns do not prove that every product will experience these problems, b
 
 ---
 
-## 🗣️ What Real Customers Are Saying
+## 03 — Customer Voices · What Real Customers Are Saying
 
 ### Common positives
 
@@ -560,7 +510,7 @@ The most frequently reported concerns involve:
 
 ---
 
-## 🔍 Claims vs Reality
+## 04 — Verification · Claims vs Reality
 
 **Claim:** "Premium long-lasting durability."
 
@@ -572,7 +522,7 @@ The product appears capable of strong performance, but the available evidence do
 
 ---
 
-## 💰 Value for Money
+## 05 — Cost and Value · Value for Money
 
 The product appears to offer good value if purchased at a competitive price. Its features and initial performance compare reasonably well with alternatives.
 
@@ -580,7 +530,7 @@ However, buyers concerned primarily about long-term reliability may find better 
 
 ---
 
-## 🏢 Brand and Seller Trustworthiness
+## 07b — Brand and Seller Trustworthiness
 
 The available research shows that the company is identifiable and provides standard product information. However, customer feedback about support is mixed.
 
@@ -588,7 +538,7 @@ The available research shows that the company is identifiable and provides stand
 
 ---
 
-## 🔄 Alternatives
+## 07c — Alternatives
 
 Consider comparing this product with established alternatives that offer:
 
@@ -598,7 +548,7 @@ Consider comparing this product with established alternatives that offer:
 
 ---
 
-## 🎯 Who Should Buy It?
+## 07 — Product Fit · Who Should Buy It?
 
 This product may be suitable for:
 
@@ -608,7 +558,7 @@ This product may be suitable for:
 
 ---
 
-## 🚫 Who Should Avoid It?
+## 07d — Who Should Avoid It?
 
 Consider alternatives if you:
 
@@ -618,7 +568,7 @@ Consider alternatives if you:
 
 ---
 
-## 🧠 Final Recommendation
+## 08 — Final Decision · Final Recommendation
 
 **Verdict: 🟢 Recommended — 78/100**
 

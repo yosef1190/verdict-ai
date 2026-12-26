@@ -78,7 +78,7 @@ class FakeSummarizer:
         )
 
     def build_product_report(
-        self, product, query, summaries, *, product_url="", focus=""
+        self, product, query, summaries, *, product_url="", focus="", coverage=None
     ):
         self.report_call = {
             "product": product,
@@ -123,13 +123,18 @@ def test_review_flow_uses_ai_queries_and_never_asks_for_keywords(monkeypatch, tm
     assert path is not None
     assert path.exists()
 
-    # Every AI-generated query was searched, and the product page itself was
-    # filtered out of the merged results each time.
-    assert [query for query, _, _ in fake_client.searched] == PLAN.queries
+    # AI queries plus category-balanced queries were searched, and the product
+    # page itself was filtered out of the merged results each time.
+    searched = [query for query, _, _ in fake_client.searched]
+    assert PLAN.queries[0] in searched
+    assert all(any(query.startswith(item) for query in searched) for item in PLAN.queries)
+    assert len(searched) > len(PLAN.queries)
+    assert any("reddit" in query.casefold() for query in searched)
+    assert any("test" in query.casefold() or "benchmark" in query.casefold() for query in searched)
     assert all(engine == "yahoo" for _, engine, _ in fake_client.searched)
 
     call = fake_summarizer.report_call
-    assert call["query"] == ", ".join(PLAN.queries[:5])
+    assert call["query"] == ", ".join(searched[:5])
     assert call["product"] == "Sony WH-1000XM5"
     assert call["product_url"] == PRODUCT_URL
     assert len(call["summaries"]) == 3
@@ -157,6 +162,8 @@ def test_review_flow_keywords_override_runs_one_search(monkeypatch, tmp_path):
         PRODUCT_URL, settings, make_args(keywords="Sony WH-1000XM5 quiet review")
     )
 
-    assert len(fake_client.searched) == 1
+    assert len(fake_client.searched) >= 5
     query, _, _ = fake_client.searched[0]
     assert query == "Sony WH-1000XM5 quiet review"
+    assert any("reddit" in item[0].casefold() for item in fake_client.searched)
+    assert any("complaint" in item[0].casefold() for item in fake_client.searched)

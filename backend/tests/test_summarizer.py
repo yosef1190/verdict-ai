@@ -147,7 +147,9 @@ def test_derive_research_plan_falls_back_when_ai_output_is_unusable():
 
     assert plan.queries
     assert plan.queries[0].casefold().endswith("review")
-    assert len(plan.queries) == 3
+    assert len(plan.queries) >= 5
+    assert any("reddit" in query.casefold() for query in plan.queries)
+    assert any("complaint" in query.casefold() for query in plan.queries)
 
 
 def test_derive_research_plan_falls_back_when_ai_fails():

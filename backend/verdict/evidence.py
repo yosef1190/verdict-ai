@@ -103,6 +103,43 @@ _AFFILIATE_MARKERS = (
     "impact.com",
 )
 
+RETAILER_HOSTS = (
+    "amazon.",
+    "bestbuy.com",
+    "walmart.com",
+    "target.com",
+    "bhphotovideo.com",
+    "newegg.com",
+    "ebay.com",
+    "etsy.com",
+    "temu.com",
+    "aliexpress.com",
+)
+
+INDEPENDENT_CLASSES: tuple[str, ...] = (
+    "Independent laboratory testing",
+    "Independent expert reviews",
+    "Established technology publications",
+    "Verified purchaser reviews",
+    "Community discussions",
+)
+
+REQUIRED_REPORT_SECTIONS: tuple[str, ...] = (
+    "01 — Snapshot",
+    "02 — Evidence",
+    "03 — Customer Voices",
+    "04 — Verification",
+    "05 — Cost and Value",
+    "06 — Reliability and Safety",
+    "07 — Product Fit",
+    "08 — Final Decision",
+    "09 — Evidence Base",
+)
+
+INCONCLUSIVE_PHRASE = (
+    "There is insufficient reliable evidence to confidently evaluate this area."
+)
+
 
 def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower()
@@ -123,7 +160,20 @@ def classify_source(summary: SourceSummary, *, product_url: str = "") -> str:
     host = _host(url)
 
     if product_url and _same_host(host, product_url):
-        return "Manufacturer documentation"
+        # Only treat same-host sources as manufacturer documentation when the
+        # product itself is NOT hosted on a retailer domain. Retailer pages
+        # (listings, customer reviews) must be classified by their content so
+        # that seller pages are never counted as independent evidence.
+        product_host = _host(product_url)
+        is_retailer_host = any(marker in product_host for marker in RETAILER_HOSTS)
+        if not is_retailer_host:
+            return "Manufacturer documentation"
+        # On a retailer host, only the exact product page is treated as a
+        # seller/retailer page (never as independent evidence).
+        from .product import same_page
+
+        if same_page(url, product_url):
+            return "Unverified content"
 
     if any(marker in url for marker in _AFFILIATE_MARKERS):
         return "Affiliate content"
@@ -135,7 +185,16 @@ def classify_source(summary: SourceSummary, *, product_url: str = "") -> str:
     if _matches(host, _TECH_PUB_HOSTS):
         return "Established technology publications"
     if _matches(host, _PURCHASER_HOSTS):
-        return "Verified purchaser reviews"
+        title = (summary.title or "").lower()
+        if (
+            "review" in title
+            or "customer" in title
+            or "rating" in title
+            or "/reviews" in url
+            or "/product-reviews" in url
+        ):
+            return "Verified purchaser reviews"
+        return "Unverified content"
     if _matches(host, _COMMUNITY_HOSTS):
         return "Community discussions"
 
@@ -351,11 +410,85 @@ def validate_report(
             problems.append("Customer sentiment claimed without cited evidence.")
 
     return ValidationResult(not problems, problems, scores)
-
-
 def summarize_source_classes(summaries: list[SourceSummary], product_url: str = "") -> dict[str, int]:
     """Count sources per class, for the evidence-section breakdown."""
+
     counts: dict[str, int] = {name: 0 for name in SOURCE_CLASSES}
     for summary in summaries:
         counts[classify_source(summary, product_url=product_url)] += 1
     return counts
+
+
+def evidence_coverage(
+    summaries: list[SourceSummary], product_url: str = ""
+) -> dict[str, object]:
+    """Return deterministic evidence-coverage metrics for scoring and diagnostics.
+
+    Independent evidence is counted per distinct domain so that duplicate
+    domains or syndicated copies of one page never inflate the count. The
+    original product page and retailer/manufacturer pages are never counted as
+    independent evidence.
+    """
+
+    counts = summarize_source_classes(summaries, product_url=product_url)
+
+    independent_domains: set[str] = set()
+    professional_domains: set[str] = set()
+    customer_domains: set[str] = set()
+    for summary in summaries:
+        host = _host(summary.url)
+        if not host:
+            continue
+        if product_url and _same_host(host, product_url):
+            continue
+        cls = classify_source(summary, product_url=product_url)
+        if cls in INDEPENDENT_CLASSES:
+            independent_domains.add(host)
+        if cls in (
+            "Independent laboratory testing",
+            "Independent expert reviews",
+            "Established technology publications",
+        ):
+            professional_domains.add(host)
+        if cls in ("Verified purchaser reviews", "Community discussions"):
+            customer_domains.add(host)
+
+    domains = {
+        _host(summary.url)
+        for summary in summaries
+        if _host(summary.url)
+        and not (product_url and _same_host(_host(summary.url), product_url))
+    }
+    return {
+        "counts": counts,
+        "categories": [name for name, count in counts.items() if count],
+        "independent_count": len(independent_domains),
+        "professional_count": len(professional_domains),
+        "customer_count": len(customer_domains),
+        "unique_domains": len(domains),
+        "total_sources": len(summaries),
+    }
+
+
+def missing_report_sections(markdown: str) -> list[str]:
+    """Return required 01-09 section labels absent from the report body."""
+
+    lowered = markdown.casefold()
+    return [section for section in REQUIRED_REPORT_SECTIONS if section.casefold() not in lowered]
+
+
+def strip_invalid_citations(markdown: str, source_count: int) -> tuple[str, int]:
+    """Remove citation markers that do not map to a collected source."""
+
+    removed = 0
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal removed
+        number = int(match.group(1))
+        if 1 <= number <= source_count:
+            return match.group(0)
+        removed += 1
+        return ""
+
+    cleaned = _CITATION.sub(replace, markdown)
+    return cleaned, removed

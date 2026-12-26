@@ -13,9 +13,23 @@ from urllib.parse import (
     urlunparse,
 )
 
+from dataclasses import dataclass
+
 from bs4 import BeautifulSoup
 
 from .models import SearchResult
+
+
+@dataclass
+class SearchAttempt:
+    engine: str
+    query: str
+    status: str
+    result_count: int = 0
+    error: str = ""
+    duration_seconds: float = 0.0
+    fallback: bool = False
+
 
 ENGINE_URLS = {
     # Yahoo is the most reliable with Oxylabs' generic Web Scraper API today.
@@ -45,6 +59,13 @@ _TRACKING_PARAMS = {
     "mc_eid",
     "ref",
     "ref_src",
+    "feature",
+    "psc",
+    "srsltid",
+    "th",
+    "utm",
+    "source",
+    "sourceid",
 }
 _BLOCKED_SUFFIXES = (
     ".pdf",
@@ -95,6 +116,24 @@ def _clean_url(url: str) -> str:
             "",
         )
     )
+
+
+def dedupe_key(url: str) -> str:
+    """Canonical key for collapsing duplicate/syndicated copies of one page."""
+
+    cleaned = _clean_url(url)
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = parsed.path.rstrip("/").lower()
+    pairs = sorted(
+        (key.lower(), value.lower())
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+    )
+    return f"{host}{path}?{urlencode(pairs)}"
 
 
 def _is_engine_host(url: str) -> bool:

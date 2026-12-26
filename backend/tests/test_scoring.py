@@ -64,12 +64,13 @@ def test_prompt_contains_structured_schema():
     assert "STRUCTURED SCORE OUTPUT" in VERDICT_SYSTEM_PROMPT
 
 
-def test_missing_category_scores_are_zero_instead_of_crashing():
-    totals = compute_score_totals({"product_credibility": {"product_legitimacy": 999}})
-    assert totals["product_credibility"] == 20
-    assert totals["evidence_strength"] == 0
-    assert totals["purchasing_confidence"] == 0
-    assert totals["verdict"] == 7
+def test_missing_scores_never_become_zero():
+    # Missing or malformed (out-of-range) scores must not be converted to 0;
+    # they produce an explicit unscored result (None) instead.
+    assert compute_score_totals({"product_credibility": {"product_legitimacy": 999}}) is None
+    assert compute_score_totals({}) is None
+    assert compute_score_totals(None) is None
+    assert parse_score_json("no json here") is None
 
 
 def test_identical_inputs_give_identical_total():
@@ -94,12 +95,15 @@ def test_structured_scores_override_prose_and_strip_json():
         "**Product Credibility: 99/100**\n\n"
         "**Evidence Strength: 99/100**\n\n"
         "**Purchasing Confidence: 99/100**\n\n"
-        "```json\n{\"product_credibility\":{\"product_legitimacy\":20}}\n```\n"
+        "```json\n"
+        "{\"product_credibility\":{\"product_legitimacy\":20,\"specification_consistency\":15,\"independent_performance_evidence\":20,\"customer_experiences\":15,\"reliability_and_durability\":10,\"safety\":5,\"brand_credibility\":10,\"seller_authenticity\":5},"
+        "\"evidence_strength\":{\"source_reliability\":25,\"independent_source_coverage\":20,\"exact_product_matching\":15,\"claim_verification\":15,\"source_recency\":10,\"source_diversity\":10,\"evidence_consistency\":5},"
+        "\"purchasing_confidence\":{\"available_evidence\":35,\"unresolved_risks\":25,\"source_contradictions\":15,\"missing_critical_information\":15,\"confidence_in_the_recommendation\":10}}\n```\n"
     )
     out, totals = apply_structured_scores(md, parse_score_json(md))
-    assert totals["product_credibility"] == 20
-    assert "Verdict Score: 7/100" in out
-    assert "Product Credibility: 20/100" in out
+    assert totals is not None
+    assert totals["product_credibility"] == 100
+    assert "Verdict Score: 100/100" in out
     assert "```json" not in out
 
 

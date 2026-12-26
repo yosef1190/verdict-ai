@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .evidence import INCONCLUSIVE_PHRASE, missing_report_sections
 from .extract import truncate
 from .models import SearchResult, Source, SourceSummary
 from .product import same_page
@@ -54,6 +55,43 @@ def product_sources_markdown(
             line += f" — _partial: {summary.error}_"
         lines.append(line)
     return "\n".join(lines)
+
+
+_SECTION_HEADINGS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^#\s+.*Overall Verdict.*$", re.I | re.M), "# 🏆 Overall Verdict · 01 — Snapshot"),
+    (re.compile(r"^##\s+.*Overall Verdict.*$", re.I | re.M), "## 01 — Snapshot · Overall Verdict"),
+    (re.compile(r"^##\s+.*Product Overview.*$", re.I | re.M), "## 02 — Evidence · Product Overview"),
+    (re.compile(r"^##\s+.*What Looks Good.*$", re.I | re.M), "## 02b — Strengths · What Looks Good"),
+    (re.compile(r"^##\s+.*What Real Customers Are Saying.*$", re.I | re.M), "## 03 — Customer Voices · What Real Customers Are Saying"),
+    (re.compile(r"^##\s+.*Claims vs Reality.*$", re.I | re.M), "## 04 — Verification · Claims vs Reality"),
+    (re.compile(r"^##\s+.*Value for Money.*$", re.I | re.M), "## 05 — Cost and Value · Value for Money"),
+    (re.compile(r"^##\s+.*Problems and Red Flags.*$", re.I | re.M), "## 06 — Reliability and Safety · Problems and Red Flags"),
+    (re.compile(r"^##\s+.*Who Should Buy It.*$", re.I | re.M), "## 07 — Product Fit · Who Should Buy It?"),
+    (re.compile(r"^##\s+.*Brand and Seller Trustworthiness.*$", re.I | re.M), "## 07b — Brand and Seller Trustworthiness"),
+    (re.compile(r"^##\s+.*Alternatives.*$", re.I | re.M), "## 07c — Alternatives"),
+    (re.compile(r"^##\s+.*Who Should Avoid It.*$", re.I | re.M), "## 07d — Who Should Avoid It?"),
+    (re.compile(r"^##\s+.*Final Recommendation.*$", re.I | re.M), "## 08 — Final Decision · Final Recommendation"),
+    (re.compile(r"^##\s+.*Evidence Basis.*$", re.I | re.M), "## 09 — Evidence Base"),
+)
+
+
+def normalize_report_sections(
+    body: str, *, insert_missing: bool = True
+) -> tuple[str, list[str]]:
+    """Label the 01-09 sections without breaking the frontend's heading parser."""
+
+    text = body.strip()
+    for pattern, replacement in _SECTION_HEADINGS:
+        text = pattern.sub(replacement, text, count=1)
+
+    missing = missing_report_sections(text)
+    if insert_missing and missing:
+        additions = [
+            f"## {section}\n\n> {INCONCLUSIVE_PHRASE}" for section in missing
+        ]
+        text = text.rstrip() + "\n\n" + "\n\n".join(additions)
+        missing = []
+    return text, missing
 
 
 def report_footer(models: list[str], moment: datetime | None = None) -> str:

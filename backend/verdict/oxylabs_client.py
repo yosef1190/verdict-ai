@@ -12,7 +12,7 @@ import requests
 from .config import OXYLABS_SCRAPE_ENDPOINT
 from .errors import OxylabsError
 from .models import SearchResult
-from .search import ENGINES, build_search_url, parse_search_results
+from .search import ENGINES, SearchAttempt, build_search_url, parse_search_results
 
 logger = logging.getLogger(__name__)
 
@@ -123,33 +123,49 @@ class OxylabsClient:
             }
         )
 
-    def scrape(self, url: str, *, run_js: bool = False) -> ScrapeResult:
-        """Fetch a URL through Oxylabs and return its HTML."""
+    def scrape_detailed(
+        self, url: str, *, run_js: bool = False, timeout: int | None = None
+    ) -> tuple[ScrapeResult, dict[str, object]]:
+        """Fetch a URL and return the result plus redacted attempt diagnostics."""
 
         payload = {"url": url, "output": ["html"], "run_js": bool(run_js)}
+        request_timeout = max(5, min(int(timeout or self.timeout), self.timeout))
+        started = time.monotonic()
         last_error: OxylabsError | None = None
+        retries_used = 0
 
         for attempt in range(self.retries + 1):
             try:
                 response = self.session.post(
-                    self.endpoint, json=payload, timeout=self.timeout
+                    self.endpoint, json=payload, timeout=request_timeout
                 )
             except requests.RequestException as exc:
                 last_error = OxylabsError(f"Oxylabs request failed: {exc}")
                 if attempt < self.retries:
+                    retries_used += 1
                     time.sleep(2**attempt)
                     continue
                 raise last_error from exc
 
+            if response.status_code in (401, 403):
+                raise OxylabsError(
+                    f"Oxylabs HTTP {response.status_code}: check OXYLABS_API_KEY"
+                )
+
             if response.status_code in (429, 500, 502, 503, 504) and attempt < self.retries:
                 logger.warning(
-                    "Oxylabs returned HTTP %s for %s; retrying (%s/%s)",
+                    "Oxylabs returned HTTP %s while scraping; retrying (%s/%s)",
                     response.status_code,
-                    url,
                     attempt + 1,
                     self.retries,
                 )
-                time.sleep(min(10, 2 ** (attempt + 1)))
+                retries_used += 1
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    delay = min(10, max(1, int(retry_after or 0))) if retry_after else min(10, 2 ** (attempt + 1))
+                except ValueError:
+                    delay = min(10, 2 ** (attempt + 1))
+                time.sleep(delay)
                 continue
 
             try:
@@ -182,9 +198,97 @@ class OxylabsClient:
                 status_code=status_code,
                 html=html,
                 raw=data,
-            )
+            ), {
+                "status": "ok",
+                "target_status": status_code,
+                "retries": retries_used,
+                "duration_seconds": round(time.monotonic() - started, 2),
+                "error": "",
+            }
 
         raise last_error or OxylabsError("Oxylabs request failed for an unknown reason")
+
+    def scrape(self, url: str, *, run_js: bool = False, timeout: int | None = None) -> ScrapeResult:
+        """Fetch a URL through Oxylabs and return its HTML."""
+
+        result, _ = self.scrape_detailed(url, run_js=run_js, timeout=timeout)
+        return result
+
+    def search_detailed(
+        self,
+        query: str,
+        *,
+        engine: str = "duckduckgo",
+        limit: int = 10,
+        fallback: bool = True,
+        fallback_limit: int = 2,
+        timeout: int | None = None,
+    ) -> tuple[list[SearchResult], list[dict[str, object]]]:
+        """Scrape SERPs with bounded engine fallbacks and per-provider diagnostics."""
+
+        if engine not in ENGINES:
+            raise OxylabsError(
+                f"Unknown search engine '{engine}'. Choose from: {', '.join(ENGINES)}"
+            )
+
+        order = [engine]
+        if fallback:
+            order.extend(
+                candidate for candidate in ENGINES if candidate != engine
+            )[: max(0, fallback_limit)]
+        search_timeout = min(int(timeout or 35), self.timeout)
+        attempts: list[dict[str, object]] = []
+
+        for name in order:
+            search_url = build_search_url(name, query, limit)
+            started = time.monotonic()
+            try:
+                page = self.scrape(
+                    search_url,
+                    run_js=(name == "google"),
+                    timeout=search_timeout,
+                )
+            except OxylabsError as exc:
+                attempts.append(
+                    {
+                        "engine": name,
+                        "status": "timeout" if "timed out" in str(exc).lower() else "error",
+                        "result_count": 0,
+                        "error": str(exc)[:300],
+                        "duration_seconds": round(time.monotonic() - started, 2),
+                        "fallback": name != engine,
+                    }
+                )
+                continue
+
+            results = parse_search_results(page.html, name, limit)
+            if results:
+                if name != engine:
+                    logger.info("Fell back to %s for query %r", name, query)
+                attempts.append(
+                    {
+                        "engine": name,
+                        "status": "ok",
+                        "result_count": len(results),
+                        "error": "",
+                        "duration_seconds": round(time.monotonic() - started, 2),
+                        "fallback": name != engine,
+                    }
+                )
+                return results, attempts
+            attempts.append(
+                {
+                    "engine": name,
+                    "status": "empty",
+                    "result_count": 0,
+                    "error": "no organic results parsed",
+                    "duration_seconds": round(time.monotonic() - started, 2),
+                    "fallback": name != engine,
+                }
+            )
+
+        summary = "; ".join(f"{item['engine']}: {item['error']}" for item in attempts)
+        raise OxylabsError(f"Search failed on every engine: {summary}")
 
     def search(
         self,
@@ -197,36 +301,11 @@ class OxylabsClient:
         """Scrape a search-engine results page and parse organic results.
 
         Oxylabs fetches the SERP; the parser extracts titles, URLs, and snippets.
-        If the requested engine yields nothing, the other engines are tried in turn.
-        Yahoo is the default because it is the most reliable through the generic
-        Web Scraper API; Brave, DuckDuckGo, Bing, and Google are also supported.
+        If the requested engine yields nothing, up to two fallback engines are tried
+        with bounded timeouts so a single failure never stalls the investigation.
         """
 
-        if engine not in ENGINES:
-            raise OxylabsError(
-                f"Unknown search engine '{engine}'. Choose from: {', '.join(ENGINES)}"
-            )
-
-        order = [engine]
-        if fallback:
-            order.extend(candidate for candidate in ENGINES if candidate != engine)
-
-        errors: list[str] = []
-        for name in order:
-            search_url = build_search_url(name, query, limit)
-            try:
-                page = self.scrape(search_url, run_js=(name == "google"))
-            except OxylabsError as exc:
-                errors.append(f"{name}: {exc}")
-                continue
-
-            results = parse_search_results(page.html, name, limit)
-            if results:
-                if name != engine:
-                    logger.info("Fell back to %s for query %r", name, query)
-                return results
-            errors.append(f"{name}: no organic results parsed")
-
-        raise OxylabsError(
-            "Search failed on every engine:\n" + "\n".join(f"- {item}" for item in errors)
+        results, _ = self.search_detailed(
+            query, engine=engine, limit=limit, fallback=fallback
         )
+        return results

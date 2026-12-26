@@ -147,14 +147,20 @@ def normalize_score_json(payload: object) -> dict[str, dict[str, float]]:
             continue
         values: dict[str, float] = {}
         for category, value in categories.items():
+            cat_key = _normalize_key(category)
+            if cat_key not in SCORE_WEIGHTS[key]:
+                continue
             number = _as_number(value)
             if number is not None:
-                values[_normalize_key(category)] = number
-        normalized[key] = values
+                maximum = SCORE_WEIGHTS[key][cat_key]
+                if 0 <= number <= maximum:
+                    values[cat_key] = number
+        if values:
+            normalized[key] = values
     return normalized
 
 
-def parse_score_json(markdown: str) -> dict[str, dict[str, float]]:
+def parse_score_json(markdown: str) -> dict[str, dict[str, float]] | None:
     blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", markdown, re.I | re.S)
     decoder = json.JSONDecoder()
     payloads: list[object] = []
@@ -171,18 +177,22 @@ def parse_score_json(markdown: str) -> dict[str, dict[str, float]]:
         payloads.append(payload)
     for payload in reversed(payloads):
         normalized = normalize_score_json(payload)
-        if normalized:
+        if normalized and set(normalized.keys()) == set(SCORE_WEIGHTS.keys()):
             return normalized
-    return {}
+    return None
 
 
 def compute_score_totals(
-    category_scores: Mapping[str, Mapping[str, object]],
-) -> dict[str, int]:
+    category_scores: object,
+) -> dict[str, int] | None:
     normalized = normalize_score_json(category_scores)
+    if not normalized or not all(key in normalized for key in SCORE_WEIGHTS):
+        return None
     totals: dict[str, int] = {}
     for score, weights in SCORE_WEIGHTS.items():
         values = normalized.get(score, {})
+        if not values:
+            return None
         total = 0.0
         for category, maximum in weights.items():
             value = values.get(category)
@@ -304,10 +314,96 @@ def _rewrite_score_line(markdown: str, label: str, value: int) -> str:
     return f"**{label}: {value}/100**\n\n" + markdown
 
 
+def calibrate_scores(
+    totals: dict[str, int] | None,
+    coverage: Mapping[str, object] | None = None,
+) -> tuple[dict[str, int] | None, dict[str, object]]:
+    """Cap confidence and evidence scores to what the evidence base supports.
+
+    A single retailer page cannot justify a confident product verdict. Quality,
+    reliability, value, and safety sub-scores from the model are preserved; this
+    guard only limits Evidence Strength, Purchasing Confidence, and the resulting
+    Verdict Score, and flags inconclusive investigations explicitly.
+    """
+
+    if totals is None:
+        return None, {
+            "inconclusive": True,
+            "cap": None,
+            "reason": "no valid scores",
+            "independent_count": 0,
+            "professional_count": 0,
+            "customer_count": 0,
+            "unique_domains": 0,
+        }
+
+    calibrated = dict(totals)
+    if not coverage:
+        return calibrated, {"inconclusive": False, "cap": None, "reason": ""}
+
+    independent = int(coverage.get("independent_count", 0) or 0)
+    professional = int(coverage.get("professional_count", 0) or 0)
+    customer = int(coverage.get("customer_count", 0) or 0)
+    domains = int(coverage.get("unique_domains", 0) or 0)
+
+    if independent == 0:
+        cap, reason = 25, "no independent sources collected"
+    elif independent == 1:
+        cap, reason = 38, "only one independent source collected"
+    elif independent == 2:
+        cap, reason = 50, "only two independent sources collected"
+    elif independent <= 5:
+        cap, reason = 74, "limited independent coverage"
+    else:
+        cap, reason = 88, "broad independent coverage"
+
+    if domains < 3:
+        cap = min(cap, 45)
+        reason += "; fewer than three distinct domains"
+    if professional == 0:
+        cap = min(cap, 62)
+        reason += "; no independent professional testing"
+    if customer == 0:
+        cap = min(cap, 72)
+        reason += "; no customer or community evidence"
+
+    capped = {}
+    for key in ("evidence_strength", "purchasing_confidence", "verdict"):
+        capped[key] = min(int(calibrated.get(key, 0)), cap)
+    calibrated.update(capped)
+    calibrated["purchasing_confidence"] = min(
+        calibrated["purchasing_confidence"], calibrated["evidence_strength"] + 10
+    )
+    calibrated["verdict"] = min(
+        calibrated["verdict"], calibrated["evidence_strength"] + 25
+    )
+    calibrated["verdict"] = int(
+        (calibrated["verdict"] + calibrated["product_credibility"]) / 2 + 0.5
+    )
+    calibrated["verdict"] = min(calibrated["verdict"], cap + 15)
+
+    inconclusive = calibrated["evidence_strength"] < 50
+    return calibrated, {
+        "inconclusive": inconclusive,
+        "cap": cap,
+        "reason": reason,
+        "independent_count": independent,
+        "professional_count": professional,
+        "customer_count": customer,
+        "unique_domains": domains,
+    }
+
+
 def apply_structured_scores(
-    markdown: str, category_scores: Mapping[str, Mapping[str, object]]
-) -> tuple[str, dict[str, int]]:
+    markdown: str,
+    category_scores: object,
+    *,
+    coverage: Mapping[str, object] | None = None,
+) -> tuple[str, dict[str, int] | None]:
     totals = compute_score_totals(category_scores)
+    if totals is None:
+        return markdown, None
+    totals, _ = calibrate_scores(totals, coverage)
     markdown = _JSON_BLOCK.sub("\n", markdown)
     for label, key in (
         ("Verdict Score", "verdict"),

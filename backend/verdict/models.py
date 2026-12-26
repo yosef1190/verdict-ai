@@ -60,6 +60,7 @@ class SearchResult:
     url: str
     snippet: str = ""
     engine: str = ""
+    query: str = ""
 
     def as_source(self, error: str = "") -> Source:
         return Source(

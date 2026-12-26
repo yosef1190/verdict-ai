@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -135,6 +136,7 @@ class Job:
         self.models: list[str] = []
         self.stage_timings: dict = {}
         self.metrics: dict = {}
+        self.diagnostics: dict = {}
         self.created = time.time()
         self.finished: float | None = None
         self.lock = threading.Lock()
@@ -235,6 +237,42 @@ def _supabase_record_investigation(job: Job) -> None:
         logger.warning("Failed to record investigation %s: %s", job.id, exc)
 
 
+_REDACT_PATTERNS = (
+    re.compile(r"Bearer\s+\S+", re.I),
+    re.compile(r"\b(?:sk|op|ox|nv|ai)-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"),
+)
+
+
+def _redact(value: object) -> object:
+    if isinstance(value, str):
+        for pattern in _REDACT_PATTERNS:
+            value = pattern.sub("[redacted]", value)
+        return value
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact(item) for key, item in value.items()}
+    return value
+
+
+def _admin_diagnostics_authorized() -> tuple[bool, int]:
+    expected = (
+        os.getenv("VERDICT_ADMIN_SECRET")
+        or os.getenv("VERDICT_CRON_SECRET")
+        or os.getenv("CRON_SECRET")
+        or ""
+    ).strip()
+    if not expected:
+        return False, 503
+    provided = (
+        request.headers.get("X-Admin-Secret")
+        or request.headers.get("X-Cron-Secret")
+        or ""
+    ).strip()
+    return secrets.compare_digest(expected, provided), 401
+
+
 def create_app(settings: Settings | None = None) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
@@ -277,6 +315,8 @@ def create_app(settings: Settings | None = None) -> Flask:
                 job.sources = result.sources
                 job.models = result.models
                 job.stage_timings = getattr(result, "stage_timings", {}) or {}
+                job.diagnostics = dict(getattr(result, "diagnostics", {}) or {})
+                job.diagnostics["research_id"] = job.id
                 job.metrics = {
                     key: getattr(result, key, None)
                     for key in (
@@ -292,11 +332,15 @@ def create_app(settings: Settings | None = None) -> Flask:
         except VerdictError as exc:
             with job.lock:
                 job.error = str(exc)
+                job.diagnostics = dict(getattr(exc, "diagnostics", {}) or {})
+                job.diagnostics.setdefault("research_id", job.id)
+                job.diagnostics.setdefault("errors", []).append(str(exc)[:300])
                 job.status = "error"
         except Exception:  # never leak internals to the browser
             logger.exception("Research job %s crashed", job.id)
             with job.lock:
                 job.error = "Something went wrong while researching. Please try again."
+                job.diagnostics = {"research_id": job.id, "errors": ["internal_failure"]}
                 job.status = "error"
         finally:
             job.finished = time.time()
@@ -434,6 +478,40 @@ def create_app(settings: Settings | None = None) -> Flask:
             )
 
         return jsonify(error="That job expired or doesn't exist."), 404
+
+    @app.get("/api/admin/diagnostics")
+    @app.get("/api/admin/diagnostics/<job_id>")
+    def admin_diagnostics(job_id: str | None = None):
+        allowed, code = _admin_diagnostics_authorized()
+        if not allowed:
+            reason = (
+                "Admin diagnostics are not configured on this server."
+                if code == 503
+                else "Admin access required."
+            )
+            return jsonify(error=reason), code
+
+        with jobs_lock:
+            if job_id is not None:
+                job = jobs.get(job_id)
+                if job is None:
+                    return jsonify(error="Diagnostics not found."), 404
+                return jsonify(_redact(job.diagnostics or {"research_id": job.id, "status": job.status}))
+
+            try:
+                limit = max(1, min(int(request.args.get("limit", 20)), 50))
+            except ValueError:
+                limit = 20
+            recent = sorted(jobs.values(), key=lambda item: item.created, reverse=True)[:limit]
+            return jsonify(
+                jobs=[
+                    {
+                        "status": job.status,
+                        "diagnostics": _redact(job.diagnostics or {"research_id": job.id}),
+                    }
+                    for job in recent
+                ]
+            )
 
     return app
 

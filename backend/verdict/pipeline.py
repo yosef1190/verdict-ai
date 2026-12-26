@@ -13,25 +13,38 @@ inside its target window (Light < 5 min, Medium < 10 min, Deep < 15 min).
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
+from urllib.parse import urlparse
 
 from .config import Settings
+from .diagnostics import InvestigationDiagnostics
 from .errors import ExtractionError, LLMError, OxylabsError, VerdictError
+from .evidence import (
+    INCONCLUSIVE_PHRASE,
+    classify_source,
+    evidence_coverage,
+    strip_invalid_citations,
+    validate_report,
+    verify_product_identity,
+)
 from .extract import extract_page, extract_urls, normalize_url
 from .models import ResearchPlan, SearchResult, Source, SourceSummary
 from .llm import ai_available, build_llm
 from .oxylabs_client import OxylabsClient
-from .product import fallback_research_plan, finalize_search_query, same_page
+from .product import _product_key, build_research_queries, fallback_research_plan, same_page
 from .report import (
     build_raw_report,
+    normalize_report_sections,
     product_sources_markdown,
     report_footer,
 )
-from .search import ENGINES
+from .scoring import compute_score_totals, parse_score_json
+from .search import ENGINES, dedupe_key
 from .summarizer import Summarizer
 
 Progress = Callable[[str], None]
@@ -104,6 +117,7 @@ class ResearchResult:
     sources_rejected: int = 0
     retry_count: int = 0
     api_failures: int = 0
+    diagnostics: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass
@@ -242,45 +256,166 @@ def gather_search_sources(
     *,
     count: int,
     run_js: bool = False,
+    diag: InvestigationDiagnostics | None = None,
 ) -> tuple[list[Source], list[str]]:
-    """Scrape search results concurrently (bounded by ``count``)."""
+    """Scrape selected search results concurrently (bounded by ``count``)."""
 
-    targets = results[: max(1, count)]
+    # Build a candidate queue large enough to backfill failed scrapes.
+    candidate_pool = list(results)
     sources: list[Source] = []
     failures: list[str] = []
-    if not targets:
+    failure_lock = threading.Lock()
+    if not candidate_pool:
         return sources, failures
 
-    progress(f"Reading {len(targets)} sources concurrently")
+    tried: set[str] = set()
+    progress(f"Reading up to {count} sources (backfill enabled)")
 
-    def scrape_one(index: int, result: SearchResult) -> Source | None:
+    def scrape_one(result: SearchResult) -> tuple[Source | None, str | None]:
         try:
-            return fetch_source(client, result.url, run_js=run_js)
+            return fetch_source(client, result.url, run_js=run_js), None
         except (OxylabsError, ExtractionError) as exc:
+            message = short(str(exc), 160)
+            failure = f"{result.url}: {message}"
+            with failure_lock:
+                failures.append(failure)
+                if diag is not None:
+                    diag.failed_extractions += 1
+                    diag.warnings.append(
+                        f"Extraction failed: {short(result.url, 120)} ({message})"
+                    )
             if result.snippet:
-                return result.as_source(error=short(str(exc), 160))
-            failures.append(f"{result.url}: {exc}")
-            return None
+                return result.as_source(error=message), failure
+            return None, failure
 
-    workers = min(4, len(targets))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verdict-scrape") as pool:
-        futures = {
-            pool.submit(scrape_one, index, result): (index, result)
-            for index, result in enumerate(targets, 1)
-        }
-        for future in as_completed(futures):
-            index, result = futures[future]
-            try:
-                source = future.result()
-            except Exception:  # noqa: BLE001 - individual branch failure is tolerated
-                source = None
-            if source is not None:
-                sources.append(source)
-                progress(
-                    f"Read source {len(sources)}/{len(targets)}: {short(result.title)}"
-                )
+    # Consume candidates in small batches, backfilling until we reach the
+    # required number of successful sources or exhaust the pool.
+    index = 0
+    batch_size = min(4, max(1, count))
+    while len(sources) < count and index < len(candidate_pool):
+        batch = [
+            r for r in candidate_pool[index : index + batch_size * 2]
+            if r.url not in tried
+        ]
+        index += batch_size * 2
+        if not batch:
+            continue
+        for r in batch:
+            tried.add(r.url)
+        workers = min(4, len(batch))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verdict-scrape") as pool:
+            futures = {pool.submit(scrape_one, result): result for result in batch}
+            for future in as_completed(futures):
+                result = futures[future]
+                try:
+                    source, _failure = future.result()
+                except Exception:  # noqa: BLE001 - individual branch failure is tolerated
+                    source = None
+                if source is not None and result.url not in {s.url for s in sources}:
+                    sources.append(source)
+                    if diag is not None:
+                        diag.successful_extractions += 1
+                    progress(
+                        f"Read source {len(sources)}/{count}: {short(result.title)}"
+                    )
+                    if len(sources) >= count:
+                        break
+        if len(sources) >= count:
+            break
 
-    return sources, failures
+    return sources[:count] if len(sources) > count else sources, failures
+
+
+_SOURCE_PRIORITY: dict[str, int] = {
+    "Independent laboratory testing": 6,
+    "Independent expert reviews": 5,
+    "Established technology publications": 4,
+    "Community discussions": 3,
+    "Verified purchaser reviews": 3,
+    "Manufacturer documentation": 1,
+    "Affiliate content": 0,
+    "Unverified content": 0,
+}
+
+
+def select_evidence_sources(
+    results: list[SearchResult],
+    *,
+    product_name: str,
+    product_url: str,
+    target_count: int,
+    pool_size: int | None = None,
+) -> tuple[list[SearchResult], dict[str, int]]:
+    """Deduplicate, identity-check, and rank results to prioritize independent evidence."""
+
+    seen_keys: set[str] = set()
+    deduped: list[SearchResult] = []
+    duplicates = 0
+    for result in results:
+        if same_page(result.url, product_url):
+            continue
+        key = dedupe_key(result.url)
+        if not key or key in seen_keys:
+            duplicates += 1
+            continue
+        seen_keys.add(key)
+        deduped.append(result)
+
+    product_asin = _product_key(product_url)
+    model_tokens = " ".join(
+        re.findall(r"\b[A-Z]{0,3}\d{2,}[A-Z0-9]*\b", f"{product_name} {product_url}")
+    )
+    downranked_identity = 0
+    scored: list[tuple[float, SearchResult, str]] = []
+    fallback_scored: list[tuple[float, SearchResult, str]] = []
+    for result in deduped:
+        check = verify_product_identity(
+            product_name,
+            source_title=result.title,
+            source_summary=result.snippet,
+            product_model=model_tokens,
+            product_asin=product_asin,
+        )
+        cls = classify_source(
+            SourceSummary(title=result.title, url=result.url, summary=result.snippet),
+            product_url=product_url,
+        )
+        priority = _SOURCE_PRIORITY.get(cls, 0)
+        score = priority * 10 + min(check.score, 1.0) * 4 + (1 if result.snippet else 0)
+        if not check.accepted:
+            downranked_identity += 1
+            fallback_scored.append((score - 30, result, cls))
+        else:
+            scored.append((score, result, cls))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    fallback_scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored:
+        scored = fallback_scored
+    if pool_size is None:
+        pool_size = target_count
+    pool_size = max(target_count, pool_size)
+
+    selected: list[SearchResult] = []
+    domain_counts: dict[str, int] = {}
+    class_counts: dict[str, int] = {}
+    for score, result, cls in scored:
+        if len(selected) >= pool_size:
+            break
+        host = (urlparse(result.url).hostname or "").lower().removeprefix("www.")
+        if domain_counts.get(host, 0) >= 2 and len(selected) < pool_size - 1:
+            continue
+        if class_counts.get(cls, 0) >= max(2, target_count // 2) and len(selected) < pool_size - 1:
+            continue
+        selected.append(result)
+        domain_counts[host] = domain_counts.get(host, 0) + 1
+        class_counts[cls] = class_counts.get(cls, 0) + 1
+
+    return selected, {
+        "duplicates_removed": duplicates,
+        "identity_rejected": downranked_identity,
+        "unique_results": len(deduped),
+    }
 
 
 def dedupe_queries(queries: Iterable[str]) -> list[str]:
@@ -312,36 +447,27 @@ def _finish(body: str, tail: str, summaries: list[SourceSummary]) -> tuple[str, 
 
 
 def _evidence_section(summaries: list[SourceSummary], product_url: str) -> str:
-    """A short 'Evidence basis' block appended before the sources list.
+    """Disclose evidence categories and limits before the sources list."""
 
-    Discloses how many sources fall into each classification and flags when the
-    evidence base is thin, so a reader can see the limits behind the scores.
-    """
-    from .evidence import summarize_source_classes
-
-    counts = summarize_source_classes(summaries, product_url=product_url)
-    lines = ["## Evidence Basis", ""]
-    lines.append(f"Independent sources collected: **{len(summaries)}**")
+    coverage = evidence_coverage(summaries, product_url=product_url)
+    counts = coverage["counts"]
+    independent = int(coverage["independent_count"])
+    lines = ["## 09 — Evidence Base · Evidence Basis", ""]
+    lines.append(
+        f"Independent sources collected: **{independent}** of "
+        f"**{coverage['total_sources']}** total sources across "
+        f"**{coverage['unique_domains']}** distinct domains."
+    )
     lines.append("")
     for name, count in counts.items():
         if count:
             lines.append(f"- {name}: {count}")
-    independent = sum(
-        counts.get(name, 0)
-        for name in (
-            "Independent laboratory testing",
-            "Independent expert reviews",
-            "Established technology publications",
-            "Verified purchaser reviews",
-            "Community discussions",
-        )
-    )
     lines.append("")
     if independent == 0:
         lines.append(
             "**Limitation:** no independent sources were collected. Credibility "
-            "claims rely mainly on manufacturer information and should be treated "
-            "with caution."
+            "claims rely mainly on manufacturer or retailer information and should "
+            "be treated with caution."
         )
     elif independent < 3:
         lines.append(
@@ -361,57 +487,99 @@ def run_parallel_searches(
     primary_urls: set[str],
     deadline: float | None = None,
     max_workers: int = 5,
+    diag: InvestigationDiagnostics | None = None,
 ) -> list[SearchResult]:
-    """Run up to ``len(queries)`` targeted searches concurrently.
-
-    A failed branch never terminates the others. Results are deduplicated and
-    the product's own page is excluded. Stops early when the time budget is
-    exhausted.
-    """
+    """Run targeted searches concurrently, recording provider-level diagnostics."""
 
     merged: list[SearchResult] = []
     seen: set[str] = set()
-    lock_free_urls = set(seen)
-    # We gather into per-query lists first to keep ordering deterministic,
-    # then merge in query order.
+    attempt_lock = threading.Lock()
     progress(f"Running {len(queries)} targeted search queries")
 
     def search_one(query: str) -> list[SearchResult]:
         if deadline is not None and time.monotonic() > deadline:
+            if diag is not None:
+                with attempt_lock:
+                    diag.warnings.append(f"Search skipped (time budget): {short(query, 80)}")
             return []
         try:
-            return client.search(
-                query, engine=engine, limit=max(3, results_per_query)
-            )
-        except OxylabsError:
+            if hasattr(client, "search_detailed"):
+                results, attempts = client.search_detailed(
+                    query, engine=engine, limit=max(3, results_per_query), fallback_limit=2
+                )
+            else:
+                results = client.search(
+                    query, engine=engine, limit=max(3, results_per_query)
+                )
+                attempts = [
+                    {
+                        "engine": engine,
+                        "status": "ok" if results else "empty",
+                        "result_count": len(results),
+                        "error": "" if results else "no organic results parsed",
+                        "duration_seconds": 0.0,
+                        "fallback": False,
+                    }
+                ]
+        except OxylabsError as exc:
+            if diag is not None:
+                with attempt_lock:
+                    diag.errors.append(f"Search failed for {short(query, 80)}: {short(str(exc), 200)}")
             return []
+        if diag is not None:
+            with attempt_lock:
+                diag.search_providers.extend(attempts)
+        return results
 
     workers = min(max_workers, max(1, len(queries)))
     ordered: dict[int, list[SearchResult]] = {}
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verdict-search") as pool:
         futures = {
-            pool.submit(search_one, query): (index, query)
+            pool.submit(search_one, query): index
             for index, query in enumerate(queries)
         }
         for future in as_completed(futures):
-            index, query = futures[future]
+            index = futures[future]
             try:
                 ordered[index] = future.result() or []
             except Exception:  # noqa: BLE001 - tolerate a broken branch
                 ordered[index] = []
 
-    for index in range(len(queries)):
+    # Track which query each result came from for diagnostics.
+    for index, query in enumerate(queries):
         for result in ordered.get(index, []):
-            if any(same_page(result.url, p) for p in primary_urls) or result.url in seen:
+            result.query = query
+
+    # Interleave results across queries (round-robin) instead of draining
+    # query 0 first, so every query contributes candidates to scraping.
+    max_len = max((len(ordered.get(i, [])) for i in range(len(queries))), default=0)
+    for pos in range(max_len):
+        for index in range(len(queries)):
+            results_for_query = ordered.get(index, [])
+            if pos >= len(results_for_query):
                 continue
-            seen.add(result.url)
+            result = results_for_query[pos]
+            if any(same_page(result.url, p) for p in primary_urls):
+                continue
+            key = dedupe_key(result.url)
+            if not key or key in seen:
+                if diag is not None:
+                    diag.duplicates_removed += 1
+                continue
+            seen.add(key)
             merged.append(result)
 
-    progress(f"Found {len(merged)} independent results")
+    progress(f"Found {len(merged)} unique search results")
     return merged
 
 
 # --------------------------------------------------------------------------- flows
+
+
+def _fail(message: str, diag: InvestigationDiagnostics) -> None:
+    error = VerdictError(message)
+    setattr(error, "diagnostics", diag.as_dict())
+    raise error
 
 
 def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> ResearchResult:
@@ -419,163 +587,269 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
     timings = StageTimings()
     mode_cfg = RESEARCH_MODES.get(req.mode, RESEARCH_MODES["light"])
     deadline = started + mode_cfg["target_seconds"]
+    diag = InvestigationDiagnostics(mode=req.mode)
 
     def mark(stage: str, begun: float) -> None:
         setattr(timings, stage, time.monotonic() - begun)
 
-    product_url = normalize_url(req.text)
-    if not product_url:
-        found = extract_urls(req.text)
-        product_url = found[0] if found else ""
-    if not product_url:
-        raise VerdictError("Enter a valid http(s) product URL.")
+    try:
+        product_url = normalize_url(req.text)
+        if not product_url:
+            found = extract_urls(req.text)
+            product_url = found[0] if found else ""
+        if not product_url:
+            _fail("Enter a valid http(s) product URL.", diag)
 
-    progress(f"{mode_cfg['label']} investigation starting")
+        progress(f"{mode_cfg['label']} investigation starting")
+        client = _oxylabs(settings)
 
-    client = _oxylabs(settings)
+        progress(f"Identifying product from {short(product_url)}")
+        _t = time.monotonic()
+        product = fetch_source(client, product_url, run_js=req.render)
+        mark("import_time", _t)
 
-    progress(f"Identifying product from {short(product_url)}")
-    _t = time.monotonic()
-    product = fetch_source(client, product_url, run_js=req.render)
-    mark("import_time", _t)
+        use_ai = _ai_enabled(req, settings)
+        summarizer: Summarizer | None = None
+        diag.ai_status = "ok" if use_ai else "disabled"
 
-    use_ai = _ai_enabled(req, settings)
-    summarizer: Summarizer | None = None
+        _t = time.monotonic()
+        if req.keywords:
+            plan = ResearchPlan(name="", queries=[])
+        elif not use_ai:
+            plan = fallback_research_plan(product)
+        else:
+            summarizer = _summarizer(settings)
+            progress("Analyzing the product details")
+            try:
+                plan = summarizer.derive_research_plan(product)
+            except LLMError as exc:
+                diag.ai_status = f"plan_failed: {short(str(exc), 120)}"
+                diag.warnings.append("AI product planning failed; using deterministic queries.")
+                plan = fallback_research_plan(product)
 
-    _t = time.monotonic()
-    if req.keywords:
-        plan = ResearchPlan(queries=[finalize_search_query(req.keywords)])
-    elif not use_ai:
-        plan = fallback_research_plan(product)
-    else:
-        summarizer = _summarizer(settings)
-        progress("Analyzing the product details")
-        plan = summarizer.derive_research_plan(product)
+        queries, query_categories = build_research_queries(
+            product,
+            plan,
+            keywords=req.keywords,
+            max_queries=max(12, mode_cfg["queries"] * 2),
+            min_queries=max(7, mode_cfg["queries"] * 2),
+        )
+        search_queries = queries[: mode_cfg["queries"]]
+        diag.generated_queries = list(search_queries)
+        diag.query_categories = {
+            category: [q for q in items if q in search_queries]
+            for category, items in query_categories.items()
+            if any(q in search_queries for q in items)
+        }
+        mark("plan_time", _t)
 
-    queries = dedupe_queries(plan.queries) or dedupe_queries(fallback_research_plan(product).queries)
-    mark("plan_time", _t)
-    if not queries:
-        raise VerdictError(
-            "Could not determine what to research about this product. Try adding keywords."
+        identity = plan.name or product.title or product_url
+        topic = f"{identity} review"
+        if plan.name or plan.brand or plan.model or plan.category:
+            detail = ", ".join(p for p in (plan.name, plan.model, plan.brand, plan.category) if p)
+            progress(f"Product identified: {short(detail, 120)}")
+
+        primary_urls = {product.url, product_url}
+        _t = time.monotonic()
+        merged = run_parallel_searches(
+            client,
+            search_queries,
+            progress,
+            engine=req.engine,
+            results_per_query=mode_cfg["results_per_query"],
+            primary_urls=primary_urls,
+            deadline=deadline,
+            diag=diag,
+        )
+        mark("search_time", _t)
+        diag.results_returned = len(merged)
+        if not merged:
+            _fail("The search returned no independent results for this product.", diag)
+
+        scrape_target = req.scrape_count or mode_cfg["scrape_count"]
+        targets, selection = select_evidence_sources(
+            merged,
+            product_name=identity,
+            product_url=product_url,
+            target_count=scrape_target,
+            pool_size=scrape_target * 2,
+        )
+        diag.duplicates_removed += selection["duplicates_removed"]
+        if selection["identity_rejected"]:
+            diag.warnings.append(
+                f"Downranked {selection['identity_rejected']} results with weak product identity."
+            )
+        if not targets:
+            _fail("No relevant independent results matched this product.", diag)
+
+        _t = time.monotonic()
+        # Prefer selected targets first, then backfill from remaining merged results.
+        target_urls = {r.url for r in targets}
+        target_urls = {r.url for r in targets}
+        # Only backfill from candidates that passed identity verification.
+        model_tokens = " ".join(
+            re.findall(r"\b[A-Z]{0,3}\d{2,}[A-Z0-9]*\b", f"{identity} {product_url}")
+        )
+        product_asin = _product_key(product_url)
+        backfill_pool = []
+        for r in merged:
+            if r.url in target_urls:
+                continue
+            check = verify_product_identity(
+                identity,
+                source_title=r.title,
+                source_summary=r.snippet,
+                product_model=model_tokens,
+                product_asin=product_asin,
+            )
+            if check.accepted:
+                backfill_pool.append(r)
+        sources, failures = gather_search_sources(
+            client, [*targets, *backfill_pool], progress,
+            count=scrape_target, run_js=req.render, diag=diag,
+        )
+        mark("scrape_time", _t)
+        if not sources:
+            _fail(
+                "None of the independent search results could be scraped:\n"
+                + "\n".join(f"- {f}" for f in failures),
+                diag,
+            )
+
+        progress("Validating sources")
+        counts = dict(
+            search_queries=len(search_queries),
+            sources_found=len(merged),
+            sources_accepted=len(sources),
+            sources_rejected=max(0, len(merged) - len(sources)),
+            api_failures=len(failures),
         )
 
-    # Cap the query list to the mode's targeted-query budget.
-    queries = queries[: mode_cfg["queries"]]
+        if not use_ai:
+            md = build_raw_report(
+                topic, [product, *sources], results=targets,
+                note="AI summary disabled or no AI key configured.",
+            )
+            md += "\n\n" + report_footer([])
+            mark("report_time", _t)
+            timings.total_time = time.monotonic() - started
+            diag.duration_seconds = timings.total_time
+            diag.stage_timings = timings.as_dict()
+            diag.unique_relevant_sources = len(sources)
+            return ResearchResult(
+                topic, md, mode=req.mode, stage_timings=timings.as_dict(),
+                diagnostics=diag.as_dict(), **counts,
+            )
 
-    identity = plan.name or product.title or product_url
-    topic = f"{identity} review"
-    if plan.name or plan.brand or plan.model or plan.category:
-        detail = ", ".join(p for p in (plan.name, plan.model, plan.brand, plan.category) if p)
-        progress(f"Product identified: {short(detail, 120)}")
+        if summarizer is None:
+            summarizer = _summarizer(settings)
 
-    primary_urls = {product.url, product_url}
-    _t = time.monotonic()
-    merged = run_parallel_searches(
-        client,
-        queries,
-        progress,
-        engine=req.engine,
-        results_per_query=mode_cfg["results_per_query"],
-        primary_urls=primary_urls,
-        deadline=deadline,
-    )
-    mark("search_time", _t)
+        summaries: list[SourceSummary] = []
+        llm_failures = 0
+        _t = time.monotonic()
+        progress("Extracting evidence from the product page")
+        try:
+            summaries.append(summarizer.summarize_product_source(product, primary=True))
+        except LLMError as exc:
+            llm_failures += 1
+            diag.errors.append(f"Product page summary failed: {short(str(exc), 160)}")
+        for index, source in enumerate(sources, 1):
+            progress(f"Summarizing source {index}/{len(sources)}: {short(source.title)}")
+            try:
+                summaries.append(summarizer.summarize_product_source(source))
+            except LLMError as exc:
+                llm_failures += 1
+                diag.errors.append(f"Source summary failed: {short(source.title, 80)} ({short(str(exc), 120)})")
+                continue
+        mark("summarize_time", _t)
+        if not summaries:
+            _fail("The AI could not summarize any of the sources.", diag)
+        if llm_failures:
+            diag.ai_status = f"partial ({llm_failures} summary failures)"
 
-    if not merged:
-        raise VerdictError("The search returned no independent results for this product.")
+        coverage = evidence_coverage(summaries, product_url=product.url or product_url)
+        diag.evidence_categories = list(coverage["categories"])
+        diag.evidence_counts = dict(coverage["counts"])
+        diag.unique_relevant_sources = int(coverage["unique_domains"])
 
-    _t = time.monotonic()
-    sources, failures = gather_search_sources(
-        client, merged, progress, count=req.scrape_count or mode_cfg["scrape_count"], run_js=req.render
-    )
-    mark("scrape_time", _t)
-    if not sources:
-        raise VerdictError(
-            "None of the independent search results could be scraped:\n"
-            + "\n".join(f"- {f}" for f in failures)
+        progress("Analyzing evidence")
+        progress("Generating report")
+        _t = time.monotonic()
+        body = summarizer.build_product_report(
+            identity,
+            ", ".join(search_queries),
+            summaries,
+            product_url=product.url or product_url,
+            focus=req.focus,
+            coverage=coverage,
         )
+        body, removed_citations = strip_invalid_citations(body, len(summaries))
+        if removed_citations:
+            diag.warnings.append(f"Removed {removed_citations} citations with no matching source.")
+            body += (
+                f"\n\n> **Citation check:** removed {removed_citations} citation(s) "
+                "that did not match a collected source."
+            )
 
-    progress("Validating sources")
+        calibration = getattr(summarizer, "last_calibration", {})
+        totals = calibration.get("totals")
+        if totals is None:
+            totals = compute_score_totals(parse_score_json(body))
+        diag.score_summary = {
+            **(totals or {}),
+            "inconclusive": bool(calibration.get("inconclusive", False)),
+            "cap": calibration.get("cap"),
+            "reason": calibration.get("reason", ""),
+            "independent_count": calibration.get("independent_count", coverage["independent_count"]),
+            "professional_count": calibration.get("professional_count", coverage["professional_count"]),
+            "customer_count": calibration.get("customer_count", coverage["customer_count"]),
+            "unique_domains": calibration.get("unique_domains", coverage["unique_domains"]),
+        }
+        if calibration.get("inconclusive"):
+            notice = f"\n\n> **Inconclusive evidence:** {INCONCLUSIVE_PHRASE}\n"
+            lines = body.splitlines()
+            inserted = False
+            for index, line in enumerate(lines):
+                if "01 — Snapshot" in line and line.lstrip().startswith("#"):
+                    lines.insert(index + 1, notice)
+                    inserted = True
+                    break
+            body = "\n".join(lines) if inserted else body + notice
 
-    counts = dict(
-        search_queries=len(queries),
-        sources_found=len(merged),
-        sources_accepted=len(sources),
-        sources_rejected=max(0, len(merged) - len(sources)),
-        api_failures=len(failures),
-    )
-
-    if not use_ai:
-        md = build_raw_report(
-            topic, [product, *sources], results=merged,
-            note="AI summary disabled or no AI key configured.",
+        validation = validate_report(
+            body,
+            summaries,
+            product_name=identity,
+            product_url=product.url or product_url,
         )
-        md += "\n\n" + report_footer([])
+        if not validation.ok:
+            progress("Report validation flagged limitations")
+            diag.warnings.extend(validation.problems)
+            if validation.problems:
+                notes = "\n".join(f"> - {p}" for p in validation.problems)
+                body += "\n\n> **Validation notes:**\n" + notes
+
+        body, _missing = normalize_report_sections(body)
+        evidence = _evidence_section(summaries, product.url or product_url)
+        tail = product_sources_markdown(product.title or product_url, summaries, product.url or product_url)
+        markdown = body.rstrip() + "\n\n" + evidence + "\n\n" + tail
+        models = sorted({s.model for s in summaries if s.model})
         mark("report_time", _t)
         timings.total_time = time.monotonic() - started
-        return ResearchResult(topic, md, mode=req.mode, stage_timings=timings.as_dict(), **counts)
-
-    if summarizer is None:
-        summarizer = _summarizer(settings)
-
-    summaries: list[SourceSummary] = []
-    llm_failures = 0
-    _t = time.monotonic()
-    progress("Extracting evidence from the product page")
-    try:
-        summaries.append(summarizer.summarize_product_source(product, primary=True))
-    except LLMError:
-        llm_failures += 1
-    for index, source in enumerate(sources, 1):
-        progress(f"Summarizing source {index}/{len(sources)}: {short(source.title)}")
-        try:
-            summaries.append(summarizer.summarize_product_source(source))
-        except LLMError:
-            llm_failures += 1
-            continue
-    mark("summarize_time", _t)
-    if not summaries:
-        raise VerdictError("The AI could not summarize any of the sources.")
-
-    progress("Analyzing evidence")
-    progress("Generating report")
-    _t = time.monotonic()
-    body = summarizer.build_product_report(
-        identity,
-        ", ".join(queries[:5]),
-        summaries,
-        product_url=product.url or product_url,
-        focus=req.focus,
-    )
-
-    # Validate before delivering. A failed check does not discard a usable
-    # report, but it appends a transparent disclosure so we never present an
-    # incomplete investigation as fully verified.
-    from .evidence import validate_report
-
-    validation = validate_report(
-        body,
-        summaries,
-        product_name=identity,
-        product_url=product.url or product_url,
-    )
-    if not validation.ok:
-        progress("Report validation flagged limitations")
-        if validation.problems:
-            notes = "\n".join(f"> - {p}" for p in validation.problems)
-            body += "\n\n> **Validation notes:**\n" + notes
-
-    evidence = _evidence_section(summaries, product.url or product_url)
-    tail = product_sources_markdown(product.title or product_url, summaries, product.url or product_url)
-    markdown = body.rstrip() + "\n\n" + evidence + "\n\n" + tail
-    models = sorted({s.model for s in summaries if s.model})
-    mark("report_time", _t)
-    timings.total_time = time.monotonic() - started
-    counts["api_failures"] += llm_failures
-    return ResearchResult(
-        topic, markdown, _source_rows(summaries), models,
-        mode=req.mode, stage_timings=timings.as_dict(), **counts,
-    )
+        diag.duration_seconds = timings.total_time
+        diag.stage_timings = timings.as_dict()
+        counts["api_failures"] += llm_failures
+        return ResearchResult(
+            topic, markdown, _source_rows(summaries), models,
+            mode=req.mode, stage_timings=timings.as_dict(),
+            diagnostics=diag.as_dict(), **counts,
+        )
+    except VerdictError as exc:
+        if not getattr(exc, "diagnostics", None):
+            diag.duration_seconds = time.monotonic() - started
+            diag.stage_timings = timings.as_dict()
+            setattr(exc, "diagnostics", diag.as_dict())
+        raise
 
 
 def run_research(
