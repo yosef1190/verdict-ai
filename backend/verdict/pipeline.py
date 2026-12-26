@@ -51,7 +51,6 @@ def short(value: str, limit: int = 62) -> str:
 # count is the number of *targeted searches*, not a cap on accepted sources.
 RESEARCH_MODES: dict[str, dict] = {
     "light": {
-        "credits": 1,
         "target_seconds": 300,  # under 5 minutes
         "queries": 3,
         "results_per_query": 6,
@@ -60,7 +59,6 @@ RESEARCH_MODES: dict[str, dict] = {
         "label": "Light",
     },
     "medium": {
-        "credits": 2,
         "target_seconds": 600,  # under 10 minutes
         "queries": 4,
         "results_per_query": 8,
@@ -69,7 +67,6 @@ RESEARCH_MODES: dict[str, dict] = {
         "label": "Medium",
     },
     "deep": {
-        "credits": 3,
         "target_seconds": 900,  # under 15 minutes
         "queries": 5,
         "results_per_query": 10,
@@ -78,8 +75,6 @@ RESEARCH_MODES: dict[str, dict] = {
         "label": "Deep",
     },
 }
-
-MODE_CREDIT_COST = {name: cfg["credits"] for name, cfg in RESEARCH_MODES.items()}
 
 
 @dataclass

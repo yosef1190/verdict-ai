@@ -5,7 +5,7 @@
  * `NEXT_PUBLIC_SUPABASE_URL` already ends with one of those paths, requests go
  * to `/rest/v1/rest/v1/...` and PostgREST rejects them with PGRST125 ("Invalid
  * path specified in request URL"). Strip the suffix defensively so a stray
- * value in the deployment settings cannot break auth or the wallet.
+ * value in the deployment settings cannot break auth or research.
  */
 let warned = false;
 

@@ -2,8 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { authFetch } from "@/lib/auth-fetch";
-import Link from "next/link";
-import { getAccessToken } from "@/lib/supabase";
 import ReportView from "@/components/report/ReportView";
 import ReportSkeleton from "@/components/report/ReportSkeleton";
 
@@ -11,7 +9,6 @@ type Status = { version: string; engines: string[]; ai_ready: boolean; scrape_re
 type Report = { title: string; markdown: string; html: string };
 type Step = { text: string; done: boolean };
 type Mode = "light" | "medium" | "deep";
-type Wallet = { subscription_credits: number; purchased_credits: number; total: number; free_light_available: boolean };
 
 const MODES: { id: Mode; name: string; desc: string; time: string; queries: string }[] = [
   { id: "light", name: "Light", desc: "Identity check, key reviews, main complaints, basic credibility.", time: "under 5 min", queries: "3 searches" },
@@ -30,7 +27,7 @@ async function api(path: string, init: RequestInit = {}) {
 }
 
 export default function Research() {
-  const { user, loading, signOut } = useAuth();
+  const { user } = useAuth();
   const [url, setUrl] = useState("");
   const [keywords, setKeywords] = useState("");
   const [focus, setFocus] = useState("");
@@ -39,40 +36,23 @@ export default function Research() {
   const [noAi, setNoAi] = useState(false);
   const [mode, setMode] = useState<Mode>("light");
   const [status, setStatus] = useState<Status | null>(null);
-  const [wallet, setWallet] = useState<Wallet | null>(null);
-  const [costs, setCosts] = useState<Record<string, number>>({ light: 1, medium: 2, deep: 3 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [needsCredits, setNeedsCredits] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
   const [report, setReport] = useState<Report | null>(null);
   const [copied, setCopied] = useState<"" | "ok" | "fail">("");
   const alive = useRef(true);
+  const reportRef = useRef<HTMLDivElement>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
 
-  // Clear error when user becomes authenticated
   useEffect(() => {
     if (user) {
       setError("");
     }
   }, [user]);
 
-  // Clear error on mount if user is already available (avoid race condition)
-  useEffect(() => {
-    if (user) {
-      setError("");
-    }
-  }, []);
-  const reportRef = useRef<HTMLDivElement>(null);
-  const urlRef = useRef<HTMLInputElement>(null);
-
-  const refreshWallet = async () => {
-    const { res, body } = await api("/api/wallet");
-    if (res.ok) { setWallet(body); if (body.mode_costs) setCosts(body.mode_costs); }
-  };
-
   useEffect(() => {
     alive.current = true;
-    // A link pasted on the landing page before logging in
     try {
       const pending = sessionStorage.getItem("verdict:pending-url");
       if (pending) { setUrl(pending); sessionStorage.removeItem("verdict:pending-url"); }
@@ -81,7 +61,6 @@ export default function Research() {
       try {
         const { res, body } = await api("/api/research/status");
         if (alive.current && res.ok) setStatus(body);
-        await refreshWallet();
       } catch {}
     })();
     return () => { alive.current = false; };
@@ -115,15 +94,7 @@ export default function Research() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
-    const cost = costs[mode] ?? 1;
-    const available = wallet?.total ?? 0;
-    const freeOk = mode === "light" && wallet?.free_light_available;
-    if (!freeOk && available < cost) {
-      setError("");
-      setNeedsCredits(true);
-      return;
-    }
-    setError(""); setNeedsCredits(false); setReport(null); setSteps([]); setBusy(true);
+    setError(""); setReport(null); setSteps([]); setBusy(true);
     addStep("Starting");
     try {
       const { res, body } = await api("/api/research", {
@@ -131,17 +102,11 @@ export default function Research() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: url, keywords, focus, engine, render, no_ai: noAi, mode }),
       });
-      if (res.status === 402) {
-        setNeedsCredits(true);
-        throw new Error(body.error || "You don't have enough credits for this mode.");
-      }
       if (!res.ok) throw new Error(body.error || "Could not start research.");
-      refreshWallet();
       const data = await poll(body.id);
       if (!alive.current) return;
       setSteps((s) => s.map((x) => ({ ...x, done: true })));
       setReport(data);
-      refreshWallet();
     } catch (err: any) {
       if (!alive.current) return;
       setSteps([]);
@@ -181,13 +146,6 @@ export default function Research() {
   }
 
   const engines = status?.engines?.length ? status.engines : ["yahoo"];
-  const cost = costs[mode] ?? 1;
-  const sub = wallet?.subscription_credits ?? 0;
-  const bought = wallet?.purchased_credits ?? 0;
-  const total = wallet?.total ?? 0;
-  const freeEligible = mode === "light" && !!wallet?.free_light_available;
-  const after = freeEligible ? total : Math.max(0, total - cost);
-  const blocked = !freeEligible && total < cost;
 
   return (
     <div className="rs">
@@ -205,26 +163,14 @@ export default function Research() {
             <button
               key={m.id} type="button" role="radio" aria-checked={mode === m.id}
               className={`mode${mode === m.id ? " on" : ""}`}
-              onClick={() => { setMode(m.id); setNeedsCredits(false); }}
+              onClick={() => setMode(m.id)}
               disabled={busy}
             >
-              <span className="name">{m.name}<span className="cost">{costs[m.id] ?? 1} cr</span></span>
+              <span className="name">{m.name}</span>
               <span className="meta">{m.time} · {m.queries}</span>
               <span className="desc">{m.desc}</span>
             </button>
           ))}
-        </div>
-
-        <div className="bal">
-          <span>Subscription <b>{sub}</b></span><span className="sep">·</span>
-          <span>Purchased <b>{bought}</b></span><span className="sep">·</span>
-          {freeEligible
-            ? <span>This Light run is <b>free</b> (one per account)</span>
-            : <span>After this run <b>{after}</b> credit{after === 1 ? "" : "s"}</span>}
-          {!freeEligible && (
-            <span className={`after${blocked ? " low" : ""}`}>{blocked ? "Need more credits" : "—"}</span>
-          )}
-          <Link href="/pricing" className="link-btn" style={{ marginLeft: 8 }}>Buy credits</Link>
         </div>
 
         <p className="mono small" style={{ margin: "22px 0 10px" }}>02 — Paste the product</p>
@@ -234,8 +180,8 @@ export default function Research() {
             <span className="sr">Product URL</span>
             <input ref={urlRef} type="text" inputMode="url" spellCheck={false} required value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste a product link…" />
           </label>
-          <button className="btn dark" type="submit" disabled={busy || blocked}>
-            {busy ? "Researching…" : blocked ? "Not enough credits" : `Get your Verdict · ${freeEligible ? "free" : `${cost} cr`}`}
+          <button className="btn dark" type="submit" disabled={busy}>
+            {busy ? "Researching…" : "Get your Verdict"}
           </button>
         </div>
         <p className="mono note left">Reads the product page, finds independent reviews and complaints across the web, then scores it from 0 to 100.</p>
@@ -251,20 +197,13 @@ export default function Research() {
               <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                 {engines.map((x) => <option key={x} value={x}>{x[0].toUpperCase() + x.slice(1)}</option>)}
               </select></label>
-            <label className="rs-check"><input type="checkbox" checked={render} onChange={(e) => setRender(e.target.checked)} /> Render JavaScript (slower, uses more Oxylabs credits)</label>
+            <label className="rs-check"><input type="checkbox" checked={render} onChange={(e) => setRender(e.target.checked)} /> Render JavaScript (slower)</label>
             <label className="rs-check"><input type="checkbox" checked={noAi} onChange={(e) => setNoAi(e.target.checked)} /> Extract only, skip AI</label>
           </div>
         </details>
       </form>
 
-      {needsCredits && (
-        <div className="rs-banner err" role="alert">
-          This {mode} investigation costs {cost} credit{cost === 1 ? "" : "s"}, and you have {total}.{" "}
-          <Link href="/pricing" style={{ textDecoration: "underline" }}>Buy credits</Link> or pick a cheaper mode.
-        </div>
-      )}
-
-      {error && !needsCredits && <div className="rs-banner err" role="alert">{error}</div>}
+      {error && <div className="rs-banner err" role="alert">{error}</div>}
 
       {busy && !report && <ReportSkeleton steps={steps.map((step) => step.text)} />}
 
