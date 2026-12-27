@@ -233,9 +233,10 @@ class OxylabsClient:
 
         order = [engine]
         if fallback:
-            order.extend(
+            fallbacks = [
                 candidate for candidate in ENGINES if candidate != engine
-            )[: max(0, fallback_limit)]
+            ][: max(0, fallback_limit)]
+            order.extend(fallbacks)
         search_timeout = min(int(timeout or 35), self.timeout)
         attempts: list[dict[str, object]] = []
 
