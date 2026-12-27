@@ -485,15 +485,20 @@ def create_app(settings: Settings | None = None) -> Flask:
                 since = 0
             return jsonify(job.snapshot(since))
 
+        try:
+            since = max(0, int(request.args.get("since", 0)))
+        except ValueError:
+            since = 0
         job_data = _supabase_get_job(job_id)
         if job_data is not None and job_data.get("user_id") not in (None, user["id"]):
             job_data = None
         if job_data is not None:
+            progress = job_data.get("progress", []) or []
             return jsonify(
                 id=job_data["id"],
                 status=job_data.get("status", "queued"),
-                steps=job_data.get("progress", []),
-                step_count=len(job_data.get("progress", []) or []),
+                steps=progress[since:],
+                step_count=len(progress),
                 mode=job_data.get("mode", "light"),
                 title=job_data.get("title") or "",
                 markdown=job_data.get("markdown") or "",

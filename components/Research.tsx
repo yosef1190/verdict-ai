@@ -46,10 +46,13 @@ export default function Research() {
   const urlRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (user) {
-      setError("");
-    }
-  }, [user]);
+    // Only clear stale errors on the very first mount, not on every auth
+    // state change (e.g. a mid-research session refresh), which would
+    // otherwise wipe a real failure message and make the scan look like it
+    // silently returned to the dashboard.
+    setError("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     alive.current = true;
