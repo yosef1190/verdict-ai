@@ -138,13 +138,13 @@ def test_review_flow_uses_ai_queries_and_never_asks_for_keywords(monkeypatch, tm
     assert call["query"] == ", ".join(searched[:5])
     assert call["product"] == "Sony WH-1000XM5"
     assert call["product_url"] == PRODUCT_URL
-    assert len(call["summaries"]) == 3
-    assert all(summary.url != PRODUCT_URL for summary in call["summaries"][1:])
+    assert call["summaries"] == []
 
     saved = path.read_text(encoding="utf-8")
     assert "Verdict Score: Unavailable" in saved
     assert "## Sources" in saved
-    assert call["ledger"].counts()["analyzed"] == 3
+    assert call["ledger"].counts()["retrieved"] == 3
+    assert call["ledger"].counts()["analyzed"] == 0  # The stub does not analyze claims.
 
 
 def test_review_flow_keywords_override_runs_one_search(monkeypatch, tmp_path):

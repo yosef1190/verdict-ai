@@ -48,14 +48,14 @@ The included `.env` already contains the Oxylabs key you supplied. It is gitigno
 
 ## AI providers
 
-The AI chain is **OpenAI → NVIDIA NIM → Gemini → OpenRouter**. Failed requests fall back in that order. Providers with rejected credentials or exhausted account quotas are skipped for the rest of the run.
+The AI chain is **Gemini → OpenAI → NVIDIA NIM → OpenRouter**. Failed requests fall back in that order. Providers with rejected credentials or exhausted account quotas are skipped for the rest of the run.
 
 ```
-OPENAI_API_KEY=...        # https://platform.openai.com/api-keys (primary)
+GEMINI_API_KEY=...        # https://aistudio.google.com/apikey (primary)
+OPENAI_API_KEY=...        # https://platform.openai.com/api-keys (fallback 1)
 OPENAI_MODEL=gpt-6.1-terra # optional
-NVIDIA_API_KEY=...        # https://build.nvidia.com  (fallback 1)
+NVIDIA_API_KEY=...        # https://build.nvidia.com  (fallback 2)
 NVIDIA_MODELS=meta/muse-glimmer-30b   # optional, comma-separated
-GEMINI_API_KEY=...        # https://aistudio.google.com/apikey  (fallback 2)
 GEMINI_MODELS=gemini-flash-latest   # optional, comma-separated, tried in order
 OPENROUTER_API_KEY=...    # fallback 3
 ```
@@ -212,12 +212,12 @@ All settings can live in `.env`.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `OXYLABS_API_KEY` | — | Oxylabs Bearer token |
-| `OPENAI_API_KEY` | — | OpenAI API key (primary AI, server-side only) |
+| `OPENAI_API_KEY` | — | OpenAI API key (fallback 1, server-side only) |
 | `OPENAI_MODEL` | `gpt-6.1-terra` | OpenAI chat model |
 | `OPENAI_ENDPOINT` | OpenAI Chat Completions API | Override for testing/proxies |
-| `NVIDIA_API_KEY` | — | NVIDIA NIM API key (fallback 1) |
+| `NVIDIA_API_KEY` | — | NVIDIA NIM API key (fallback 2) |
 | `NVIDIA_MODELS` | `meta/muse-glimmer-30b` | Comma-separated NVIDIA models, tried in order |
-| `GEMINI_API_KEY` | — | Gemini API key (fallback 2) |
+| `GEMINI_API_KEY` | — | Gemini API key (primary) |
 | `GEMINI_MODELS` | `gemini-flash-latest` | Comma-separated Gemini models, tried in order |
 | `OPENROUTER_API_KEY` | — | OpenRouter API key (fallback 3) |
 | `OPENROUTER_MODELS` | curated free list | Comma-separated OpenRouter fallback models |

@@ -1,4 +1,4 @@
-"""Provider chain: OpenAI, NVIDIA NIM, Gemini, then OpenRouter."""
+"""Provider chain: Gemini, OpenAI, NVIDIA NIM, then OpenRouter."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 from typing import Protocol
 
 from .config import Settings
-from .errors import LLMError
+from .errors import LLMError, ProvidersUnavailableError, describe_llm_failure
 from .gemini_client import GeminiClient
 from .nvidia_client import NvidiaClient
 from .openai_client import OpenAIClient
@@ -31,7 +31,7 @@ class FallbackClient:
                 "NVIDIA_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY."
             )
         self.providers = providers
-        self._disabled: set[str] = set()
+        self._disabled: dict[str, str] = {}
 
     @property
     def names(self) -> list[str]:
@@ -47,16 +47,19 @@ class FallbackClient:
         errors: list[str] = []
         for name, client in self.providers:
             if name in self._disabled:
+                errors.append(f"{name}: {self._disabled[name]}")
                 continue
             try:
                 return client.complete(messages, temperature=temperature, max_tokens=max_tokens)
             except LLMError as exc:
-                logger.info("%s failed, trying next provider: %s", name, exc)
-                errors.append(f"{name}: {exc}")
+                reason = describe_llm_failure(exc)
+                logger.info("%s failed, trying next provider: %s", name, reason)
+                errors.append(f"{name}: {reason}")
                 if exc.fatal:
-                    self._disabled.add(name)
+                    self._disabled[name] = reason
 
-        raise LLMError("Every AI provider failed.\n" + "\n".join(errors))
+        error = ProvidersUnavailableError if len(self._disabled) == len(self.providers) else LLMError
+        raise error("Every AI provider failed.\n" + "\n".join(errors))
 
 
 def ai_available(settings: Settings) -> bool:
@@ -65,6 +68,18 @@ def ai_available(settings: Settings) -> bool:
 
 def build_llm(settings: Settings) -> FallbackClient:
     providers: list[tuple[str, LLMClient]] = []
+    if settings.gemini_api_key:
+        providers.append(
+            (
+                "Gemini",
+                GeminiClient(
+                    settings.gemini_api_key,
+                    models=settings.gemini_models,
+                    endpoint=settings.gemini_endpoint,
+                    timeout=settings.timeout,
+                ),
+            )
+        )
     if settings.openai_api_key:
         providers.append(("OpenAI", OpenAIClient(settings.openai_api_key, model=settings.openai_model,
                                                   endpoint=settings.openai_endpoint, timeout=settings.timeout)))
@@ -76,18 +91,6 @@ def build_llm(settings: Settings) -> FallbackClient:
                     settings.nvidia_api_key,
                     models=settings.nvidia_models,
                     endpoint=settings.nvidia_endpoint,
-                    timeout=settings.timeout,
-                ),
-            )
-        )
-    if settings.gemini_api_key:
-        providers.append(
-            (
-                "Gemini",
-                GeminiClient(
-                    settings.gemini_api_key,
-                    models=settings.gemini_models,
-                    endpoint=settings.gemini_endpoint,
                     timeout=settings.timeout,
                 ),
             )

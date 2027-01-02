@@ -139,7 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="verdict",
-        description="Research with Oxylabs and OpenAI, with NVIDIA, Gemini and OpenRouter as fallbacks.",
+        description="Research with Oxylabs and Gemini, with OpenAI, NVIDIA and OpenRouter as fallbacks.",
     )
     parser.add_argument("--version", action="version", version=f"Verdict Research {__version__}")
     parser.add_argument("--oxylabs-key", metavar="KEY", help="Oxylabs API key (overrides .env).")
@@ -320,6 +320,7 @@ def run_link_flow(urls: list[str], settings: Settings, args: argparse.Namespace)
     client = OxylabsClient(
         settings.oxylabs_api_key,
         endpoint=settings.oxylabs_endpoint,
+        search_endpoint=settings.oxylabs_search_endpoint,
         timeout=settings.timeout,
     )
     sources = fetch_sources(
@@ -648,11 +649,6 @@ def run_review_flow(
             if len(merged) >= limit:
                 break
 
-    if not merged:
-        raise VerdictError(
-            "The search returned no independent results for this product."
-        )
-
     ledger = SourceLedger(identity, plan.brand or identity.split()[0], product.title)
     primary = ledger.discover(product_url, product.title, primary=True)
     ledger.retrieved(primary, product)
@@ -680,12 +676,6 @@ def run_review_flow(
         run_js=getattr(args, "render", False),
         ledger=ledger,
     )
-    if not sources:
-        raise VerdictError(
-            "None of the independent search results could be scraped:\n"
-            + "\n".join(f"- {item}" for item in failures)
-        )
-
     if args.no_ai:
         markdown = build_raw_report(
             topic,
@@ -699,18 +689,12 @@ def run_review_flow(
     if summarizer is None:
         summarizer = make_summarizer(settings)
 
-    summaries = summarize_product_pages(
-        summarizer, product, sources, quiet=args.quiet, product_name=identity, ledger=ledger
-    )
-    if not summaries:
-        raise VerdictError("The AI could not summarize any of the sources.")
-
     ledger.deduplicate()
     with working("Writing the Verdict report…", args.quiet):
         body = summarizer.build_product_report(
             identity,
             ", ".join(queries[:5]),
-            summaries,
+            [],
             product_url=product.url or product_url,
             focus=args.focus,
             ledger=ledger,
@@ -763,12 +747,12 @@ def print_banner(settings: Settings, no_ai: bool) -> None:
         ai_state = "AI: off (extract-only)"
     else:
         chain = []
+        if settings.gemini_api_key:
+            chain.append("Gemini")
         if settings.openai_api_key:
             chain.append(f"OpenAI ({settings.openai_model})")
         if settings.nvidia_api_key:
             chain.append(f"NVIDIA ({', '.join(settings.nvidia_models[:2])})")
-        if settings.gemini_api_key:
-            chain.append("Gemini")
         if settings.openrouter_api_key:
             chain.append("OpenRouter")
         ai_state = "AI: " + " → ".join(chain) if chain else "AI: not configured"

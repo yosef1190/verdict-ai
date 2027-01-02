@@ -16,13 +16,13 @@ class OpenAIUnavailableError(OpenAIError):
     fatal = True
 
 
-def _error_code(response: requests.Response) -> str:
+def _error_code(response: requests.Response) -> tuple[str, str]:
     try:
         data = response.json()
     except ValueError:
-        return ""
+        return "", ""
     error = data.get("error") if isinstance(data, dict) else None
-    return str(error.get("code") or "") if isinstance(error, dict) else ""
+    return (str(error.get("code") or ""), str(error.get("type") or "")) if isinstance(error, dict) else ("", "")
 
 
 class OpenAIClient:
@@ -45,8 +45,10 @@ class OpenAIClient:
                 response = self.session.post(self.endpoint, json=payload, timeout=self.timeout)
             except requests.RequestException as exc:
                 raise OpenAIError("OpenAI request failed.") from exc
-            code = _error_code(response) if not response.ok else ""
-            if response.status_code in (401, 403) or code in {"invalid_api_key", "insufficient_quota", "billing_hard_limit_reached"}:
+            code, error_type = _error_code(response) if not response.ok else ("", "")
+            if code in {"credit_balance_exhausted", "insufficient_quota", "billing_hard_limit_reached"} or error_type == "insufficient_quota":
+                raise OpenAIUnavailableError(f"OpenAI API quota or credits unavailable (HTTP {response.status_code}).")
+            if response.status_code in (401, 403) or code == "invalid_api_key":
                 raise OpenAIUnavailableError(f"OpenAI credentials or quota unavailable (HTTP {response.status_code}).")
             if response.status_code == 429 or response.status_code >= 500:
                 if attempt == 0:

@@ -26,6 +26,22 @@ class GeminiAuthError(GeminiError):
     fatal = True
 
 
+class GeminiDailyQuotaError(GeminiError):
+    """All configured Gemini models have exhausted their daily quotas."""
+
+    fatal = True
+
+
+def _daily_quota_exhausted(response: requests.Response) -> bool:
+    try:
+        data = response.json()
+    except ValueError:
+        return False
+    error = data.get("error") if isinstance(data, dict) else None
+    details = str(error.get("details") or "").casefold() if isinstance(error, dict) else ""
+    return any(marker in details for marker in ("perday", "per_day", "per day"))
+
+
 def _error_message(response: requests.Response) -> str:
     try:
         data = response.json()
@@ -102,6 +118,7 @@ class GeminiClient:
             raise GeminiError("No Gemini models configured.")
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
+        self._daily_exhausted: set[str] = set()
         self.session = requests.Session()
         self.session.headers.update(
             {"x-goog-api-key": api_key, "Content-Type": "application/json"}
@@ -133,6 +150,8 @@ class GeminiClient:
 
         errors: list[str] = []
         for model in self.models:
+            if model in self._daily_exhausted:
+                continue
             for attempt in range(2):
                 try:
                     response = self.session.post(
@@ -149,6 +168,11 @@ class GeminiClient:
                     raise GeminiAuthError(
                         f"Gemini rejected the API key (HTTP {status}). Check GEMINI_API_KEY."
                     )
+
+                if status == 429 and _daily_quota_exhausted(response):
+                    self._daily_exhausted.add(model)
+                    errors.append(f"{model}: daily quota exhausted (HTTP 429)")
+                    break
 
                 if status == 429 or status >= 500:
                     errors.append(f"{model}: HTTP {status}")
@@ -181,5 +205,7 @@ class GeminiClient:
                     model=reported if isinstance(reported, str) and reported else model,
                 )
 
+        if len(self._daily_exhausted) == len(self.models):
+            raise GeminiDailyQuotaError("Gemini daily quota exhausted (HTTP 429).")
         detail = "\n".join(f"- {error}" for error in errors)
         raise GeminiError(f"Every configured Gemini model failed.\n{detail}")

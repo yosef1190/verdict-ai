@@ -345,6 +345,20 @@ def create_app(settings: Settings | None = None) -> Flask:
         logger.info("job_started job_id=%s mode=%s", job.id, job.req.mode)
         try:
             result = run_research(job.req, app.config["SETTINGS"], job.progress)
+            accounting = (getattr(result, "diagnostics", {}) or {}).get("source_accounting", {})
+            logger.info(
+                "job_research_evidence job_id=%s discovered=%s retrieved=%s analyzed=%s usable=%s",
+                job.id, accounting.get("discovered"), accounting.get("retrieved"),
+                accounting.get("analyzed"), accounting.get("usable"),
+            )
+            for source in (getattr(result, "diagnostics", {}) or {}).get("source_ledger", []):
+                if source.get("retrieved"):
+                    logger.info(
+                        "job_research_source job_id=%s source_id=%s type=%s match=%s analysis=%s verification=%s reasons=%s",
+                        job.id, source.get("id"), source.get("source_type"), source.get("match"),
+                        source.get("analysis_status"), source.get("verification_status"),
+                        source.get("rejection_reasons", {}),
+                    )
             html = _md.render(result.markdown)
             with job.lock:
                 job.title = result.title

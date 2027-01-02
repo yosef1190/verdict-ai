@@ -380,6 +380,7 @@ class Summarizer:
         self.settings = settings
         self.last_claims: list[dict] = []
         self.last_assessment: dict = {}
+        self.last_models: list[str] = []
 
     def _summarize(
         self,
@@ -592,7 +593,8 @@ class Summarizer:
         focus: str = "",
         ledger: SourceLedger,
     ) -> str:
-        claims, error = analyze_claims(self.client, ledger, focus, self.settings.max_chars)
+        self.last_models = []
+        claims, error = analyze_claims(self.client, ledger, focus, self.settings.max_chars, self.last_models)
         self.last_claims = [c.public() for c in claims]
         self.last_assessment = assess_product(self.client, claims, ledger, focus)
         body, _ = render_audited(ledger, claims, assessment=self.last_assessment, error=error)

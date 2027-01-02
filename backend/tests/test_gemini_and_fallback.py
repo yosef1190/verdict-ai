@@ -121,7 +121,8 @@ def test_fallback_all_fail_raises_llm_error_listing_both():
     ])
     with pytest.raises(LLMError) as exc:
         chain.complete(MSGS)
-    assert "g down" in str(exc.value) and "r down" in str(exc.value)
+    assert "Gemini: provider request failed" in str(exc.value)
+    assert "OpenRouter: provider request failed" in str(exc.value)
 
 
 def test_build_llm_order_and_requirements():
@@ -182,9 +183,9 @@ def test_nvidia_model_failure_raises_nvidia_error(monkeypatch):
         client.complete(MSGS)
 
 
-def test_chain_order_is_nvidia_then_gemini_then_openrouter():
+def test_chain_order_prefers_gemini():
     chain = build_llm(Settings(nvidia_api_key="n", gemini_api_key="g", openrouter_api_key="o"))
-    assert chain.names == ["NVIDIA", "Gemini", "OpenRouter"]
+    assert chain.names == ["Gemini", "NVIDIA", "OpenRouter"]
     assert build_llm(Settings(nvidia_api_key="n")).names == ["NVIDIA"]
 
 

@@ -292,13 +292,13 @@ def gather_search_sources(
     # Consume candidates in small batches, backfilling until we reach the
     # required number of successful sources or exhaust the pool.
     index = 0
-    batch_size = min(4, max(1, count))
     while len(sources) < count and index < len(candidate_pool):
+        batch_size = min(4, count - len(sources))
         batch = [
-            r for r in candidate_pool[index : index + batch_size * 2]
+            r for r in candidate_pool[index : index + batch_size]
             if r.url not in tried
         ]
-        index += batch_size * 2
+        index += batch_size
         if not batch:
             continue
         for r in batch:
@@ -310,7 +310,14 @@ def gather_search_sources(
             for future, result in futures.items():
                 try:
                     source, _failure = future.result()
-                except Exception:  # noqa: BLE001 - individual branch failure is tolerated
+                except Exception as exc:  # An individual branch must not disappear from the ledger.
+                    record = ledger.get(result.url) if ledger else None
+                    if record:
+                        ledger.retrieval_failed(record, exc)
+                    with failure_lock:
+                        failures.append(f"{result.url}: unexpected retrieval failure")
+                        if diag is not None:
+                            diag.failed_extractions += 1
                     source = None
                 if source is None:
                     continue
@@ -652,7 +659,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             ledger.discover(result.url, result.title)
         _sync_ledger(diag, ledger)
         if not merged:
-            _fail("The search returned no independent results for this product.", diag)
+            diag.warnings.append("Search returned no results; only the submitted listing is available.")
 
         scrape_target = req.scrape_count or mode_cfg["scrape_count"]
         targets, selection = select_evidence_sources(
@@ -669,7 +676,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
                 f"Downranked {selection['identity_rejected']} results with weak product identity."
             )
         if not targets:
-            _fail("No relevant independent results matched this product.", diag)
+            diag.warnings.append("No search results matched the product requirements.")
 
         _t = time.monotonic()
         # Prefer selected targets first, then backfill from remaining merged results.
@@ -705,11 +712,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             time.monotonic() - started,
         )
         if not sources:
-            _fail(
-                "None of the independent search results could be scraped:\n"
-                + "\n".join(f"- {f}" for f in failures),
-                diag,
-            )
+            diag.warnings.append("No search pages could be retrieved; the submitted listing is retained.")
 
         progress("Validating sources")
         counts = dict(
@@ -738,49 +741,18 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         if summarizer is None:
             summarizer = _summarizer(settings)
 
-        summaries: list[SourceSummary] = []
-        llm_failures = 0
-        _t = time.monotonic()
-        progress("Extracting evidence from the product page")
-        try:
-            summary = summarizer.summarize_product_source(product, primary=True)
-            if summary.summary.strip():
-                summaries.append(summary)
-                primary_record.analyzed = True
-        except LLMError as exc:
-            primary_record.analysis_error = "Source analysis failed"
-            llm_failures += 1
-            diag.errors.append(f"Product page summary failed: {short(str(exc), 160)}")
-        for index, source in enumerate(sources, 1):
-            record = ledger.get(source.url)
-            if source.error:
-                continue
-            progress(f"Summarizing source {index}/{len(sources)}: {short(source.title)}")
-            try:
-                summary = summarizer.summarize_product_source(source)
-                if summary.summary.strip():
-                    summaries.append(summary)
-                    if record:
-                        record.analyzed = True
-            except LLMError as exc:
-                if record:
-                    record.analysis_error = "Source analysis failed"
-                llm_failures += 1
-                diag.errors.append(f"Source summary failed: {short(source.title, 80)} ({short(str(exc), 120)})")
-                continue
-        mark("summarize_time", _t)
-        if not summaries:
-            _fail("The AI could not summarize any of the sources.", diag)
-        if llm_failures:
-            diag.ai_status = f"partial ({llm_failures} summary failures)"
-
         ledger.deduplicate()
         progress("Verifying claims and generating the report")
         _t = time.monotonic()
         body = summarizer.build_product_report(
-            identity, ", ".join(search_queries), summaries,
+            identity, ", ".join(search_queries), [],
             product_url=product.url or product_url, focus=req.focus, ledger=ledger,
         )
+        failed_analysis = [r for r in ledger.records if r.analysis_error or r.verification_error]
+        if failed_analysis:
+            diag.ai_status = "partial" if any(r.analyzed for r in ledger.records) else "unavailable"
+            diag.errors.extend(f"Source {r.id}: {r.analysis_error or r.verification_error}" for r in failed_analysis)
+        llm_failures = len(failed_analysis)
         accounting = _sync_ledger(diag, ledger)
         diag.claim_evidence = summarizer.last_claims
         diag.assessment = summarizer.last_assessment
@@ -794,7 +766,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         logger.info("research_completed mode=%s total_seconds=%.1f usable=%d",
                     req.mode, timings.total_time, accounting["usable"])
         return ResearchResult(
-            topic, body, ledger.public(), sorted({s.model for s in summaries if s.model}),
+            topic, body, ledger.public(), sorted(getattr(summarizer, "last_models", [])),
             mode=req.mode, stage_timings=timings.as_dict(),
             diagnostics=diag.as_dict(), assessment=summarizer.last_assessment, **counts,
         )

@@ -21,6 +21,12 @@ class NvidiaAuthError(NvidiaError):
     fatal = True
 
 
+class NvidiaRetiredError(NvidiaError):
+    """All configured NVIDIA models have been retired."""
+
+    fatal = True
+
+
 class NvidiaClient:
     """Calls NVIDIA NIM (integrate.api.nvidia.com), falling through a model list."""
 
@@ -41,6 +47,7 @@ class NvidiaClient:
             raise NvidiaError("No NVIDIA models configured.")
         self.endpoint = endpoint
         self.timeout = timeout
+        self._retired: set[str] = set()
         self.session = requests.Session()
         self.session.headers.update(
             {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -56,6 +63,8 @@ class NvidiaClient:
         errors: list[str] = []
 
         for model in self.models:
+            if model in self._retired:
+                continue
             for attempt in range(2):
                 payload: dict[str, Any] = {
                     "model": model,
@@ -75,6 +84,11 @@ class NvidiaClient:
                     raise NvidiaAuthError(
                         f"NVIDIA rejected the API key (HTTP {status}). Check NVIDIA_API_KEY."
                     )
+
+                if status == 410:
+                    self._retired.add(model)
+                    errors.append(f"{model}: HTTP 410, model retired")
+                    break
 
                 if status == 429 or status >= 500:
                     errors.append(f"{model}: HTTP {status}")
@@ -106,5 +120,7 @@ class NvidiaClient:
                     text=text, model=reported if isinstance(reported, str) and reported else model
                 )
 
+        if len(self._retired) == len(self.models):
+            raise NvidiaRetiredError("NVIDIA configured models are retired (HTTP 410).")
         detail = "\n".join(f"- {error}" for error in errors)
         raise NvidiaError(f"Every configured NVIDIA model failed.\n{detail}")

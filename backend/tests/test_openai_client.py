@@ -58,14 +58,14 @@ def test_openai_rejects_truncated_output():
         client.complete(MESSAGES)
 
 
-def test_openai_is_first_and_reads_server_environment(monkeypatch):
+def test_openai_reads_server_environment_and_is_a_fallback(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", " test-key ")
     monkeypatch.setenv("OPENAI_MODEL", "custom-model")
     settings = Settings.from_env(nvidia_api_key="n", gemini_api_key="g", openrouter_api_key="r")
     assert settings.openai_api_key == "test-key"
     assert settings.openai_model == "custom-model"
     assert ai_available(settings)
-    assert build_llm(settings).names == ["OpenAI", "NVIDIA", "Gemini", "OpenRouter"]
+    assert build_llm(settings).names == ["Gemini", "OpenAI", "NVIDIA", "OpenRouter"]
 
 
 def test_missing_openai_key_is_unavailable():

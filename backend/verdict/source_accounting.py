@@ -31,6 +31,24 @@ def normalized(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text or "").casefold().split())
 
 
+def source_excerpt(text: str, identity: str, brand: str = "") -> str:
+    """Select a short, literal passage without publishing obvious secrets or email addresses."""
+    brand_terms = set(re.findall(r"[a-z0-9]+", normalized(brand)))
+    terms = {w for w in re.findall(r"[a-z0-9]+", normalized(identity))
+             if (len(w) >= 4 or (len(w) >= 2 and any(c.isdigit() for c in w)))
+             and w not in brand_terms
+             and w not in {"with", "inch", "model", "review", "product", "storage", "memory", "core"}}
+    if not terms:
+        return ""
+    for passage in re.split(r"(?<=[.!?])\s+|\n+", text):
+        passage = " ".join(passage.split())
+        if (35 <= len(passage) <= 350 and
+                not re.search(r"\b(?:sk|op|ox|nv|ai)-[\w-]{12,}\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|Bearer\s+\S+", passage, re.I) and
+                terms.intersection(re.findall(r"[a-z0-9]+", normalized(passage)))):
+            return passage
+    return ""
+
+
 def domain(url: str) -> str:
     host = (urlparse(url).hostname or "").lower().removeprefix("www.")
     parts = host.split(".")
@@ -101,7 +119,7 @@ def product_match(title: str, content: str, identity: str, primary_title: str = 
         observed.append({c.replace("-", "") for c in codes if c.replace("-", "") in compact})
     if any(a and b and not a.intersection(b) for a, b in zip(groups, observed)):
         return "mismatch"
-    missing = [i for i, (a, b) in enumerate(zip(groups, observed)) if a and not a.intersection(b)]
+    missing = [i for i, (a, b) in enumerate(zip(groups, observed)) if a and not a.issubset(b)]
     if "macbook" in wanted:
         if any(i in (0, 1) for i in missing):
             return "family" if groups[0].intersection(observed[0]) else "uncertain"
@@ -112,14 +130,18 @@ def product_match(title: str, content: str, identity: str, primary_title: str = 
         chip = next(iter(sorted(groups[1].intersection(observed[1]))), "")
         chip = re.sub(r"(?<=\d)(pro|max|ultra)$", r" \1", chip)
         lead = heading + " " + body[:800]
+        separator = r"[\s(),:–—-]+"
+        descriptor = r"(?:\d{2}[ -]inch|\d{2}|20\d{2}|with|apple|laptop|chip)"
+        between = r"(?:" + separator + descriptor + r"){0,4}" + separator
         if not family or not chip or not re.search(
-                re.escape(family) + r".{0,65}\b" + re.escape(chip) + r"\b", lead):
+                r"\b(?:" + re.escape(family) + between + re.escape(chip) + r"|" +
+                re.escape(chip) + between + re.escape(family) + r")\b", lead):
             return "uncertain"
         if any(groups[2:]) and not missing:
             # All configuration markers must occur near the named model.
             windows = [lead[max(0, m.start() - 100):m.end() + 450]
                        for m in re.finditer(re.escape(family), lead)]
-            if not any(all(not group or group.intersection(tokens(pattern, window))
+            if not any(all(not group or group.issubset(tokens(pattern, window))
                            for pattern, group in zip(patterns[2:], groups[2:]))
                        for window in windows):
                 return "product"
@@ -146,6 +168,11 @@ class SourceRecord:
     retrieval_error: str = ""
     extraction_error: str = ""
     analysis_error: str = ""
+    analysis_status: str = "not_attempted"
+    verification_status: str = "not_attempted"
+    verification_error: str = ""
+    unverified_excerpt: str = ""
+    rejection_reasons: dict[str, int] = field(default_factory=dict)
     fetched_url: str = ""
     text: str = field(default="", repr=False)
 
@@ -186,6 +213,7 @@ class SourceLedger:
         record.source_type = source_type(source.url, record.title, source.text, self.brand)
         record.match = "exact" if record.primary else product_match(
             record.title, record.text, self.identity, self.primary_title)
+        record.unverified_excerpt = source_excerpt(record.text, self.identity, self.brand) if record.match in MATCHED else ""
 
     def retrieval_failed(self, record: SourceRecord, error: Exception, *, extraction: bool = False) -> None:
         if extraction:
@@ -235,7 +263,8 @@ class SourceLedger:
             "independent_domains": len({domain(r.fetched_url or r.url) for r in independent}),
             "expert_domains": len({domain(r.fetched_url or r.url) for r in independent if r.source_type == "expert"}),
             "customer_community": sum(r.source_type in {"customer", "community"} for r in independent),
-            "exact_matches": sum(r.match == "exact" for r in usable),
+            "exact_matches": sum(r.retrieved and r.match == "exact" and r.duplicate_of is None for r in self.records),
+            "usable_exact_matches": sum(r.match == "exact" for r in usable),
             "duplicates": sum(r.duplicate_of is not None for r in self.records),
             "by_type": {kind: sum(r.source_type == kind for r in usable) for kind in TYPES},
         }

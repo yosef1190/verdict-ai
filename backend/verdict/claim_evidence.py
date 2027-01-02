@@ -28,6 +28,7 @@ class ClaimLink:
     relation: str
     match: str
     classification: str = "unknown"
+    rejection_reason: str = ""
 
 
 @dataclass
@@ -106,6 +107,7 @@ def apply_verification(claims: list[Claim], payload: dict | None, ledger: Source
     for claim in claims:
         for link in claim.links:
             row = judgments.get((claim.id, link.source_id), {})
+            link.rejection_reason = ""
             match = row.get("match") if isinstance(row.get("match"), str) else "uncertain"
             record = records[link.source_id]
             # Configuration-specific claims require a configuration match.
@@ -113,14 +115,26 @@ def apply_verification(claims: list[Claim], payload: dict | None, ledger: Source
             valid_match = match in MATCHED and record.match in MATCHED
             if specific and (match != "exact" or record.match != "exact"):
                 valid_match = False
+                link.rejection_reason = "configuration_not_exact"
+            if not valid_match and not link.rejection_reason:
+                link.rejection_reason = "product_match_rejected"
             link.match = match if match in {"exact", "product", "family", "uncertain", "mismatch"} else "uncertain"
             classification = row.get("classification") if isinstance(row.get("classification"), str) else "unknown"
             if classification not in CLASSIFICATIONS.get(record.source_type, set()):
                 valid_match = False
                 classification = "unknown"
+                link.rejection_reason = "source_classification_rejected"
             link.classification = classification
             relation = row.get("relation") if isinstance(row.get("relation"), str) else "unrelated"
             link.relation = relation if valid_match and relation in RELATIONS else "unrelated"
+            if (claim.kind == "inference" and claim.section in {"consider", "avoid", "before"}
+                    and row.get("advice_alignment") != "aligned"):
+                link.relation = "unrelated"
+                link.rejection_reason = "advice_section_mismatch"
+            if not row:
+                link.rejection_reason = "missing_judgment"
+            elif valid_match and link.relation == "unrelated":
+                link.rejection_reason = "source_does_not_support_claim"
     for record in ledger.records:
         record.usable = any(link.source_id == record.id and link.relation in
                             {"supports", "contradicts", "partial"} for c in claims for link in c.links)

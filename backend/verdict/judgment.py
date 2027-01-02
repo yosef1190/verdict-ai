@@ -67,7 +67,7 @@ def evidence_packet(claims: list[Claim], ledger: SourceLedger) -> tuple[dict, se
         links = [{"source_id": l.source_id, "type": l.source_type,
                   "classification": l.classification, "match": l.match,
                   "relation": l.relation, "quote": l.quote}
-                 for l in claim.links if l.relation != "unrelated"]
+                 for l in claim.links if l.relation in {"supports", "partial", "contradicts"}]
         if not links:
             continue
         row = {"id": claim.id, "kind": claim.kind, "links": links}
