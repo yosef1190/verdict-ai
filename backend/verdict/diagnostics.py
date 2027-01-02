@@ -25,7 +25,7 @@ class InvestigationDiagnostics:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     stage_timings: dict[str, float] = field(default_factory=dict)
-    score_summary: dict[str, Any] = field(default_factory=dict)
+    assessment: dict[str, Any] = field(default_factory=dict)
     source_accounting: dict[str, Any] = field(default_factory=dict)
     source_ledger: list[dict] = field(default_factory=list)
     claim_evidence: list[dict] = field(default_factory=list)
@@ -53,7 +53,7 @@ class InvestigationDiagnostics:
             "errors": list(self.errors),
             "warnings": list(self.warnings),
             "stage_timings": dict(self.stage_timings),
-            "score_summary": dict(self.score_summary),
+            "assessment": dict(self.assessment),
             "source_accounting": dict(self.source_accounting),
             "source_ledger": list(self.source_ledger),
             "claim_evidence": list(self.claim_evidence),

@@ -1,4 +1,4 @@
-"""Provider chain: NVIDIA NIM first, then Gemini, then OpenRouter."""
+"""Provider chain: OpenAI, NVIDIA NIM, Gemini, then OpenRouter."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from .config import Settings
 from .errors import LLMError
 from .gemini_client import GeminiClient
 from .nvidia_client import NvidiaClient
+from .openai_client import OpenAIClient
 from .openrouter_client import Completion, OpenRouterClient
 
 logger = logging.getLogger(__name__)
@@ -26,8 +27,8 @@ class FallbackClient:
     def __init__(self, providers: list[tuple[str, LLMClient]]) -> None:
         if not providers:
             raise LLMError(
-                "No AI provider configured. Set NVIDIA_API_KEY (primary) and/or "
-                "GEMINI_API_KEY / OPENROUTER_API_KEY (fallbacks)."
+                "No AI provider configured. Set OPENAI_API_KEY or a fallback "
+                "NVIDIA_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY."
             )
         self.providers = providers
         self._disabled: set[str] = set()
@@ -59,11 +60,14 @@ class FallbackClient:
 
 
 def ai_available(settings: Settings) -> bool:
-    return bool(settings.nvidia_api_key or settings.gemini_api_key or settings.openrouter_api_key)
+    return bool(settings.openai_api_key or settings.nvidia_api_key or settings.gemini_api_key or settings.openrouter_api_key)
 
 
 def build_llm(settings: Settings) -> FallbackClient:
     providers: list[tuple[str, LLMClient]] = []
+    if settings.openai_api_key:
+        providers.append(("OpenAI", OpenAIClient(settings.openai_api_key, model=settings.openai_model,
+                                                  endpoint=settings.openai_endpoint, timeout=settings.timeout)))
     if settings.nvidia_api_key:
         providers.append(
             (

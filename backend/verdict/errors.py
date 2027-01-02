@@ -10,7 +10,7 @@ class OxylabsError(VerdictError):
 
 
 class LLMError(VerdictError):
-    """An AI provider (Gemini, OpenRouter) failed. ``fatal`` means retrying is pointless."""
+    """An AI provider failed. ``fatal`` means retrying is pointless for this run."""
 
     fatal = False
 
@@ -21,6 +21,10 @@ class OpenRouterError(LLMError):
 
 class NvidiaError(LLMError):
     """NVIDIA NIM request failed on every configured model."""
+
+
+class OpenAIError(LLMError):
+    """An OpenAI API request failed."""
 
 
 class GeminiError(LLMError):

@@ -28,6 +28,7 @@ export default function ReportView({
   onDownload,
   onNewResearch,
   onDeep,
+  assessment,
 }: {
   markdown: string;
   title: string;
@@ -36,9 +37,10 @@ export default function ReportView({
   onDownload: () => void;
   onNewResearch: () => void;
   onDeep: () => void;
+  assessment?: unknown;
 }) {
   const data = useMemo(() => parseReport(markdown, title), [markdown, title]);
-  const compact = useMemo(() => parseCompactReport(markdown), [markdown]);
+  const compact = useMemo(() => parseCompactReport(markdown, assessment), [markdown, assessment]);
   const reduceMotion = useReducedMotion();
   const sources = data.sections.sources ?? [];
   const [active, setActive] = useState("");

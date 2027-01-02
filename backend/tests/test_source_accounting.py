@@ -3,7 +3,8 @@
 import pytest
 
 from verdict.audited_report import render_audited
-from verdict.claim_evidence import apply_verification, candidate_claims, score_claims
+from verdict.judgment import unavailable
+from verdict.claim_evidence import apply_verification, candidate_claims
 from verdict.models import Source
 from verdict.source_accounting import SourceLedger, product_match, source_type
 
@@ -37,6 +38,11 @@ def add(ledger, url, title=None, text=PASSAGE, primary=False, analyzed=True):
 ])
 def test_source_role_does_not_depend_on_extraction(url, title, expected):
     assert source_type(url, title, "", "Apple") == expected
+
+
+def test_first_hand_review_with_nonstandard_title_is_classified():
+    assert source_type("https://www.tomsguide.com/computing/macbooks/laptop-review",
+                       "I put the laptop through its paces", "We tested the display.", "Apple") == "expert"
 
 
 def test_accounting_stages_and_syndication():
@@ -127,25 +133,6 @@ def test_configuration_claim_requires_exact_match():
     assert ledger.counts()["usable"] == 0
 
 
-@pytest.mark.parametrize(("n", "cap", "verdict"), [(0, 24, None), (1, 49, None), (2, 74, 74), (3, 100, 100)])
-def test_score_ceiling_and_quality_are_separate(n, cap, verdict):
-    ledger = SourceLedger(IDENTITY, "Apple", IDENTITY)
-    # Distinct domains, distinct source pages. No customer sources are required.
-    ids = [add(ledger, u).id for u in URLS[:n]]
-    claims = make_claim(ledger, ids) if ids else []
-    if ids:
-        extra = make_claim(ledger, ids, text="The machine is comfortable to use.", dimension="usability")
-        extra[0].id = 2
-        claims.extend(extra)
-    score = score_claims(claims, ledger)
-    assert score["evidence_cap"] == cap
-    assert score["evidence"] == min(score["evidence_raw"], cap)
-    assert score["quality"] == (100 if n else None)
-    assert score["verdict"] == verdict
-    if n == 3:
-        assert score["evidence_raw"] == 95
-
-
 def test_seller_claims_and_unknowns_never_award_quality_points():
     ledger = SourceLedger(IDENTITY, "Apple", IDENTITY)
     record = add(ledger, "https://apple.com/macbook-pro", primary=True)
@@ -156,11 +143,8 @@ def test_seller_claims_and_unknowns_never_award_quality_points():
     apply_verification(claims, {"judgments": [{"claim_id": 1, "source_id": record.id,
         "relation": "supports", "match": "exact", "classification": "manufacturer_claim",
         "impact": "positive"}]}, ledger)
-    score = score_claims(claims, ledger)
     assert ledger.counts()["usable"] == 1
     assert ledger.counts()["independent_domains"] == 0
-    assert score["dimension_scores"] == {}
-    assert score["verdict"] is None
 
 
 def test_conflicting_sources_do_not_award_quality_and_are_reported():
@@ -173,9 +157,8 @@ def test_conflicting_sources_do_not_award_quality_and_are_reported():
         for i, n in enumerate(ids)
     ]}, ledger)
     assert claims[0].disputed
-    assert score_claims(claims, ledger)["dimension_scores"] == {}
     assert ledger.counts()["independent_domains"] == 2
-    report, _ = render_audited(ledger, claims)
+    report, _ = render_audited(ledger, claims, assessment=unavailable("Insufficient evidence."))
     assert "Conflicting evidence" in report
     assert "contradicts" in report and "supports" in report
     assert "No usable customer or community evidence" in report
@@ -192,35 +175,6 @@ def test_malformed_model_json_fails_closed():
     claims = candidate_claims({"claims": [{"text": "Test", "section": [], "sources": 5}]}, ledger)
     assert claims == []
     apply_verification(claims, {"judgments": None}, ledger)
-    assert score_claims(claims, ledger)["verdict"] is None
-
-
-def test_medium_evidence_limits_verdict_even_with_three_domains():
-    ledger = SourceLedger(IDENTITY, "Apple", IDENTITY)
-    expert = add(ledger, URLS[0])
-    news = [add(ledger, "https://reuters.com/article/m6", title=f"{IDENTITY} news"),
-            add(ledger, "https://apnews.com/article/m6", title=f"{IDENTITY} news")]
-    claims = candidate_claims({"claims": [
-        {"text": text, "section": "discovered", "dimension": dimension,
-         "sources": [{"source_id": record.id, "quote": PASSAGE}]}
-        for text, dimension, record in [
-            ("Performance was strong.", "performance", expert),
-            ("The interface was responsive.", "usability", expert),
-            ("One event was reported.", "", news[0]),
-            ("Another event was reported.", "", news[1]),
-        ]
-    ]}, ledger)
-    apply_verification(claims, {"judgments": [
-        {"claim_id": c.id, "source_id": c.links[0].source_id, "relation": "supports",
-         "match": "exact", "classification": "independent_observation" if c.id <= 2 else "news_report",
-         "impact": "positive"} for c in claims
-    ]}, ledger)
-    score = score_claims(claims, ledger)
-    assert ledger.counts()["independent_domains"] == 3
-    assert score["quality"] == 100
-    assert score["evidence"] == 68
-    assert score["verdict_cap"] == 79
-    assert score["verdict"] == 79
 
 
 def test_multiple_pages_from_one_domain_do_not_increase_coverage():
@@ -230,57 +184,18 @@ def test_multiple_pages_from_one_domain_do_not_increase_coverage():
     make_claim(ledger, ids)
     assert ledger.counts()["usable"] == 2
     assert ledger.counts()["independent_domains"] == 1
-    assert score_claims(make_claim(ledger, ids), ledger)["evidence_cap"] == 49
 
 
-@pytest.mark.parametrize("two_domains", [False, True])
-def test_customer_quality_requires_independent_corroboration(two_domains):
-    ledger = SourceLedger(IDENTITY, "Apple", IDENTITY)
-    urls = ["https://reddit.com/r/apple/one",
-            "https://forums.macrumors.com/two" if two_domains else "https://reddit.com/r/apple/two"]
-    ids = [add(ledger, u).id for u in urls]
-    claims = candidate_claims({"claims": [
-        {"text": "Sustained performance was strong.", "section": "discovered",
-         "dimension": "performance", "sources": [{"source_id": n, "quote": PASSAGE} for n in ids]}
-    ]}, ledger)
-    apply_verification(claims, {"judgments": [
-        {"claim_id": 1, "source_id": n, "relation": "supports", "match": "exact",
-         "classification": "customer_experience", "impact": "positive"} for n in ids
-    ]}, ledger)
-    assert ("performance" in score_claims(claims, ledger)["dimension_scores"]) == two_domains
-
-
-def test_buying_inferences_do_not_inflate_coverage_or_quality():
+def test_buying_inferences_do_not_count_as_independent_evidence():
     ledger = SourceLedger(IDENTITY, "Apple", IDENTITY)
     source = add(ledger, URLS[0])
     claims = candidate_claims({"claims": [
-        {"text": "Consider it for sustained work.", "section": "consider", "dimension": "performance",
+        {"text": "Consider it for sustained work.", "section": "consider",
          "sources": [{"source_id": source.id, "quote": PASSAGE}]}
     ]}, ledger)
     apply_verification(claims, {"judgments": [
         {"claim_id": 1, "source_id": source.id, "relation": "supports", "match": "exact",
-         "classification": "independent_observation", "impact": "positive"}
+         "classification": "independent_observation"}
     ]}, ledger)
     assert claims[0].kind == "inference"
     assert ledger.counts()["independent_domains"] == 0
-    assert score_claims(claims, ledger)["dimension_scores"] == {}
-
-
-def test_confirmed_negative_reduces_quality_but_unknown_dimensions_do_not():
-    ledger = SourceLedger(IDENTITY, "Apple", IDENTITY)
-    ids = [add(ledger, u).id for u in URLS[:3]]
-    claims = candidate_claims({"claims": [
-        {"text": text, "section": "discovered", "dimension": dimension,
-         "sources": [{"source_id": n, "quote": PASSAGE} for n in ids]}
-        for text, dimension in [("Performance was strong.", "performance"),
-                                ("Reliability was poor.", "reliability")]
-    ]}, ledger)
-    apply_verification(claims, {"judgments": [
-        {"claim_id": c.id, "source_id": n, "relation": "supports", "match": "exact",
-         "classification": "independent_observation", "impact": "positive" if c.id == 1 else "negative"}
-        for c in claims for n in ids
-    ]}, ledger)
-    score = score_claims(claims, ledger)
-    assert score["dimension_scores"] == {"performance": 100, "reliability": 0}
-    assert score["quality_denominator"] == 65
-    assert score["quality"] == score["verdict"] == 62

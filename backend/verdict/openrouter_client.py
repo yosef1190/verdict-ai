@@ -25,6 +25,16 @@ class Completion:
     model: str
 
 
+class OpenRouterFreeQuotaError(OpenRouterError):
+    """The account's daily free-model quota is exhausted for this run."""
+
+    fatal = True
+
+
+def _free_model(model: str) -> bool:
+    return model == "openrouter/free" or model.endswith(":free")
+
+
 def _extract_error(response: requests.Response) -> str:
     try:
         data = response.json()
@@ -103,8 +113,11 @@ class OpenRouterClient:
         max_tokens: int = 1600,
     ) -> Completion:
         errors: list[str] = []
+        free_quota_exhausted = False
 
         for model in self.models:
+            if free_quota_exhausted and _free_model(model):
+                continue
             for attempt in range(2):
                 payload = {
                     "model": model,
@@ -128,6 +141,10 @@ class OpenRouterClient:
                     )
 
                 if response.status_code == 429:
+                    if _free_model(model) and "free-models-per-day" in _extract_error(response).lower():
+                        free_quota_exhausted = True
+                        errors.append(f"{model}: daily free-model quota exhausted (429)")
+                        break
                     retry_after = response.headers.get("Retry-After", "")
                     wait = min(15, max(2, int(retry_after) if retry_after.isdigit() else 3))
                     errors.append(f"{model}: rate limited (429)")
@@ -167,6 +184,8 @@ class OpenRouterClient:
                     model=reported_model if isinstance(reported_model, str) else model,
                 )
 
+        if free_quota_exhausted and all(_free_model(model) for model in self.models):
+            raise OpenRouterFreeQuotaError("OpenRouter daily free-model quota exhausted (HTTP 429).")
         detail = "\n".join(f"- {error}" for error in errors)
         raise OpenRouterError(
             "Every configured OpenRouter model failed. Free models are often busy; "

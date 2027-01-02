@@ -59,3 +59,26 @@ Evidence strength · 24/100.
   assert.equal(report.sources[0].number, 7);
   assert.equal(report.details.length, 1);
 });
+
+test("renders the versioned judgment without deriving a score or recommendation", () => {
+  const markdown = `# Verdict Snapshot
+**Verdict Score: 78/100**
+**Recommendation: Recommended with Reservations**
+**Confidence: Medium**
+The direct test is useful. [1]
+### Score explanation
+Product quality and research confidence are assessed separately.
+### Assessment rationale
+- The direct test measured 800 lux. [1]
+## Sources
+1. [Review](<https://rtings.com/review/l300>) — expert
+`;
+  const assessment = { version: 2, score: 78, recommendation: "Recommended with Reservations",
+    confidence: "Medium", rationale: [], limitations: [], confidence_reason: "Direct test" };
+  const parsed = parseCompactReport(markdown, assessment);
+  assert.equal(parsed.score, 78);
+  assert.equal(parsed.recommendation, "Recommended with Reservations");
+  assert.equal(parsed.judgmentStyle, true);
+  assert.match(parsed.details[0], /\[1\]/);
+  assert.equal(parseCompactReport(markdown, { ...assessment, score: 101 }).score, 78);
+});

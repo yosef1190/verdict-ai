@@ -1,7 +1,7 @@
 import pytest
 
 from verdict.errors import OpenRouterError
-from verdict.openrouter_client import OpenRouterClient, fetch_free_models
+from verdict.openrouter_client import OpenRouterClient, OpenRouterFreeQuotaError, fetch_free_models
 from tests.conftest import FakeResponse
 
 
@@ -75,6 +75,35 @@ def test_complete_reports_all_failures():
 
     with pytest.raises(OpenRouterError, match="Every configured OpenRouter model failed"):
         client.complete([{"role": "user", "content": "hi"}])
+
+
+def test_daily_free_quota_skips_other_free_models_without_retry():
+    client = make_client(["openrouter/free", "example/model:free"])
+    calls = []
+
+    def post(url, json=None, timeout=None):
+        calls.append(json["model"])
+        return FakeResponse(429, {"error": {"message": "Rate limit exceeded: free-models-per-day"}})
+
+    client.session.post = post
+    with pytest.raises(OpenRouterFreeQuotaError, match="daily free-model quota"):
+        client.complete([{"role": "user", "content": "hi"}])
+    assert calls == ["openrouter/free"]
+
+
+def test_daily_free_quota_preserves_explicit_paid_fallback():
+    client = make_client(["openrouter/free", "example/model:free", "example/paid"])
+    calls = []
+
+    def post(url, json=None, timeout=None):
+        calls.append(json["model"])
+        if json["model"] == "openrouter/free":
+            return FakeResponse(429, {"error": {"message": "free-models-per-day"}})
+        return FakeResponse(200, {"choices": [{"message": {"content": "OK"}}], "model": "example/paid"})
+
+    client.session.post = post
+    assert client.complete([{"role": "user", "content": "hi"}]).text == "OK"
+    assert calls == ["openrouter/free", "example/paid"]
 
 
 def test_missing_key_is_rejected():

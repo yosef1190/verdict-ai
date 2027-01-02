@@ -1,15 +1,7 @@
-import json
-
-from verdict.compact_report import parse_compact_json, render_compact
 from verdict.evidence import annotate_source, evidence_coverage
 from verdict.models import SearchResult, Source, SourceSummary
 from verdict.pipeline import gather_search_sources
 from verdict.product import build_research_queries, same_page
-from verdict.scoring import SCORE_WEIGHTS, calibrate_scores, compute_score_totals
-
-
-def scores():
-    return {group: dict(weights) for group, weights in SCORE_WEIGHTS.items()}
 
 
 def assess(url, title, text, product_url="https://shop.example/p"):
@@ -47,46 +39,6 @@ def test_model_code_must_match_the_fetched_page():
                               product_url="https://shop.example/p", product_name="Sony WH-1000XM5")
     assert summary.identity_match == "uncertain"
     assert evidence_coverage([summary])["independent_count"] == 0
-
-
-def test_score_caps_are_applied_after_averaging_and_explained():
-    raw = compute_score_totals(scores())
-    for independent, professional, customer in ((0, 0, 0), (1, 1, 0), (2, 2, 1), (6, 3, 0), (6, 3, 1)):
-        adjusted, info = calibrate_scores(raw, {
-            "independent_count": independent, "professional_count": professional,
-            "customer_count": customer, "unique_domains": independent,
-        })
-        assert adjusted["verdict"] <= info["verdict_cap"]
-        assert adjusted["verdict"] <= adjusted["evidence_strength"] + 25
-        assert adjusted["product_credibility"] <= info["credibility_cap"]
-        if not customer:
-            assert adjusted["verdict"] <= 74
-    assert calibrate_scores(raw, {"independent_count": 0, "professional_count": 0,
-                                  "customer_count": 0, "unique_domains": 0})[1]["inconclusive"]
-
-
-def test_compact_report_rejects_invalid_references_and_labels_seller_claims():
-    source = assess("https://www.apple.com/macbook-air", "Apple MacBook Air 15-inch M3",
-                    "Apple lists a battery claim.", "https://www.apple.com/macbook-air")
-    payload = {
-        "scores": scores(),
-        "score_reasons": {}, "decision": {},
-        "snapshot": {"text": "Buy now", "sources": [99], "basis": "verified"},
-        "overview": [{"text": "Apple lists a battery claim.", "sources": [1], "basis": "seller"}],
-        "positive": [{"text": "Excellent battery.", "sources": [1], "basis": "independent"}],
-        "warnings": [{"text": "A warning", "sources": [99], "basis": "customer"}],
-        "discovered": [],
-    }
-    assert parse_compact_json(json.dumps(payload))
-    assert parse_compact_json('{"scores": {}}') is None
-    report, calibration = render_compact(payload, [source], product_url=source.url,
-                                          coverage=evidence_coverage([source], source.url))
-    assert calibration["inconclusive"]
-    assert "Seller or manufacturer claim" in report
-    assert "Excellent battery" not in report
-    assert "[99]" not in report
-    assert "No independently supported advantages" in report
-    assert report.count("## Sources") == 1
 
 
 def test_first_four_queries_cover_distinct_evidence_needs():

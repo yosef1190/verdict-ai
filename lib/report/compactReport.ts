@@ -13,11 +13,12 @@ export interface CompactReport {
   explanation: string;
   details: string[];
   claimDetails: string[];
+  judgmentStyle: boolean;
   sections: Record<string, string[]>;
   sources: CompactSource[];
 }
 
-export function parseCompactReport(markdown: string): CompactReport | null {
+export function parseCompactReport(markdown: string, assessment?: unknown): CompactReport | null {
   if (!markdown.trimStart().startsWith("# Verdict Snapshot")) return null;
   const blocks: Record<string, string[]> = {};
   let current = "snapshot";
@@ -35,7 +36,9 @@ export function parseCompactReport(markdown: string): CompactReport | null {
   const score = snapshot.match(/Verdict Score:\s*(\d+)\/100/i);
   const recommendation = snapshot.match(/Recommendation:\s*([^\n*]+)/i)?.[1]?.trim() ?? "Inconclusive";
   const confidence = snapshot.match(/Confidence:\s*([^\n*]+)/i)?.[1]?.trim() ?? "Low";
-  const [intro, explanation = "", details = ""] = snapshot.split(/### (?:Score explanation|Scoring details)\s*/);
+  const judgmentStyle = snapshot.includes("### Assessment rationale");
+  const [intro, explanation = "", details = ""] = snapshot.split(/### (?:Score explanation|Scoring details|Assessment rationale)\s*/);
+  const judgment = isVerdictAssessment(assessment) ? assessment : null;
   const summary = intro.split("\n").filter((line) =>
     line && !/^\*\*(?:Verdict Score|Recommendation|Confidence):/i.test(line),
   ).join(" ");
@@ -55,10 +58,23 @@ export function parseCompactReport(markdown: string): CompactReport | null {
     return [{ number: Number(match[1]), title: match[2], url: match[3], note: match[4] }];
   });
   return {
-    score: score ? Math.max(0, Math.min(100, Number(score[1]))) : null,
-    recommendation, confidence, summary,
+    score: judgment ? judgment.score : score ? Math.max(0, Math.min(100, Number(score[1]))) : null,
+    recommendation: judgment?.recommendation ?? recommendation,
+    confidence: judgment?.confidence ?? confidence, summary,
     explanation: explanation.split("\n").filter(Boolean).join(" "),
     details: details.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2)),
-    sections, sources, claimDetails,
+    sections, sources, claimDetails, judgmentStyle: Boolean(judgment) || judgmentStyle,
   };
+}
+import type { VerdictAssessment } from "./assessment";
+
+function isVerdictAssessment(value: unknown): value is VerdictAssessment {
+  if (!value || typeof value !== "object") return false;
+  const a = value as Partial<VerdictAssessment>;
+  return a.version === 2 &&
+    ["Recommended", "Recommended with Reservations", "Not Recommended", "Inconclusive"].includes(a.recommendation ?? "") &&
+    ["Low", "Medium", "High"].includes(a.confidence ?? "") &&
+    (a.recommendation === "Inconclusive" ? a.score === null :
+      typeof a.score === "number" && Number.isInteger(a.score) && a.score >= 0 && a.score <= 100) &&
+    Array.isArray(a.rationale) && Array.isArray(a.limitations) && typeof a.confidence_reason === "string";
 }

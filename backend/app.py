@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verdict Research — Oxylabs scraping/search + NVIDIA NIM reports (Gemini, then OpenRouter, as fallbacks)."""
+"""Verdict Research — Oxylabs research with OpenAI and fallback AI providers."""
 
 from __future__ import annotations
 
@@ -139,10 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="verdict",
-        description="Scrape and search the web with Oxylabs, then get an AI research report from NVIDIA NIM (Gemini, then OpenRouter, as fallbacks).",
+        description="Research with Oxylabs and OpenAI, with NVIDIA, Gemini and OpenRouter as fallbacks.",
     )
     parser.add_argument("--version", action="version", version=f"Verdict Research {__version__}")
     parser.add_argument("--oxylabs-key", metavar="KEY", help="Oxylabs API key (overrides .env).")
+    parser.add_argument("--openai-key", metavar="KEY", help="OpenAI API key (overrides .env).")
     parser.add_argument("--nvidia-key", metavar="KEY", help="NVIDIA NIM API key (overrides .env).")
     parser.add_argument("--gemini-key", metavar="KEY", help="Gemini fallback API key (overrides .env).")
     parser.add_argument("--openrouter-key", metavar="KEY", help="OpenRouter fallback API key (overrides .env).")
@@ -190,6 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
 def settings_from_args(args: argparse.Namespace) -> Settings:
     return Settings.from_env(
         oxylabs_api_key=getattr(args, "oxylabs_key", None),
+        openai_api_key=getattr(args, "openai_key", None),
         nvidia_api_key=getattr(args, "nvidia_key", None),
         gemini_api_key=getattr(args, "gemini_key", None),
         openrouter_api_key=getattr(args, "openrouter_key", None),
@@ -761,6 +763,8 @@ def print_banner(settings: Settings, no_ai: bool) -> None:
         ai_state = "AI: off (extract-only)"
     else:
         chain = []
+        if settings.openai_api_key:
+            chain.append(f"OpenAI ({settings.openai_model})")
         if settings.nvidia_api_key:
             chain.append(f"NVIDIA ({', '.join(settings.nvidia_models[:2])})")
         if settings.gemini_api_key:
@@ -876,7 +880,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if not getattr(args, "no_ai", False) and not ai_available(settings):
             console.print(
-                "[yellow]No NVIDIA_API_KEY, GEMINI_API_KEY or OPENROUTER_API_KEY is set — running in extract-only mode.[/yellow]"
+                "[yellow]No AI provider key is set — running in extract-only mode.[/yellow]"
             )
             args.no_ai = True
 

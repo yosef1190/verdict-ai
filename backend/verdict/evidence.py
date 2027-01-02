@@ -453,74 +453,19 @@ def validate_report(
     product_url: str = "",
     require_scores: bool = True,
 ) -> ValidationResult:
-    """Run the automated pre-delivery checks from the spec.
-
-    Checks that every citation points at a real collected source, that the
-    overall score and three component scores are present and internally
-    consistent, and that limitations are disclosed when evidence is thin.
-    """
+    """Validate citation ranges and the presence of a verdict or explicit abstention."""
     problems: list[str] = []
     scores = extract_scores(markdown)
-
     if not markdown or not markdown.strip():
         return ValidationResult(False, ["Report is empty"], {})
 
-    # 1. Citations must refer to collected sources.
     cited = {int(value) for value in _CITATION.findall(markdown)}
-    source_count = len(summaries)
-    bad = {index for index in cited if index < 1 or index > source_count}
+    bad = {index for index in cited if index < 1 or index > len(summaries)}
     if bad:
-        problems.append(f"Citations out of range: {sorted(bad)} (only {source_count} sources)")
-
-    # 2. The three component scores and the overall score should be present.
-    if require_scores:
-        missing = [
-            label
-            for label, key in (
-                ("Verdict Score", "verdict"),
-                ("Product Credibility", "product_credibility"),
-                ("Evidence Strength", "evidence_strength"),
-                ("Purchasing Confidence", "purchasing_confidence"),
-            )
-            if scores.get(key) is None
-        ]
-        if missing:
-            problems.append(f"Missing scores: {', '.join(missing)}")
-
-    # 3. Overall verdict should not wildly outrun evidence strength.
-    verdict = scores.get("verdict")
-    evidence = scores.get("evidence_strength")
-    if verdict is not None and evidence is not None and verdict > evidence + 45:
-        problems.append(
-            f"Verdict ({verdict}) is far above Evidence Strength ({evidence}); "
-            "the conclusion is stronger than the evidence."
-        )
-
-    # 4. Limitations should be disclosed when evidence is thin.
-    lowered = markdown.casefold()
-    has_limitation_language = any(
-        phrase in lowered
-        for phrase in (
-            "limited evidence",
-            "insufficient evidence",
-            "not enough evidence",
-            "insufficient reliable",
-            "evidence is thin",
-            "limited information",
-            "limited independent",
-            "limited testing",
-            "no independent",
-            "unverified",
-            "could not verify",
-        )
-    )
-    if (evidence is not None and evidence < 55) and not has_limitation_language:
-        problems.append("Evidence is weak but the report does not disclose the limitation.")
-
-    # 5. Delivered report should not claim certainty with no customer evidence.
-    if "no customer" not in lowered and "customer" in lowered:
-        if re.search(r"customers (love|hate|overwhelmingly)", lowered) and not cited:
-            problems.append("Customer sentiment claimed without cited evidence.")
+        problems.append(f"Citations out of range: {sorted(bad)}")
+    inconclusive = bool(re.search(r"Recommendation\s*:\s*\**\s*Inconclusive", markdown, re.I))
+    if require_scores and scores.get("verdict") is None and not inconclusive:
+        problems.append("Missing Verdict Score or Inconclusive recommendation.")
 
     return ValidationResult(not problems, problems, scores)
 def summarize_source_classes(summaries: list[SourceSummary], product_url: str = "") -> dict[str, int]:

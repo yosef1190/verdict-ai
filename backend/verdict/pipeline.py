@@ -108,6 +108,7 @@ class ResearchResult:
     retry_count: int = 0
     api_failures: int = 0
     diagnostics: dict[str, object] = field(default_factory=dict)
+    assessment: dict[str, object] | None = None
 
 
 @dataclass
@@ -173,6 +174,7 @@ def _oxylabs(settings: Settings) -> OxylabsClient:
     return OxylabsClient(
         settings.oxylabs_api_key,
         endpoint=settings.oxylabs_endpoint,
+        search_endpoint=settings.oxylabs_search_endpoint,
         timeout=settings.timeout,
     )
 
@@ -781,7 +783,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         )
         accounting = _sync_ledger(diag, ledger)
         diag.claim_evidence = summarizer.last_claims
-        diag.score_summary = summarizer.last_score
+        diag.assessment = summarizer.last_assessment
         counts["sources_accepted"] = accounting["usable"]
         counts["sources_rejected"] = accounting["discovered"] - accounting["usable"]
         counts["api_failures"] += llm_failures
@@ -794,7 +796,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         return ResearchResult(
             topic, body, ledger.public(), sorted({s.model for s in summaries if s.model}),
             mode=req.mode, stage_timings=timings.as_dict(),
-            diagnostics=diag.as_dict(), **counts,
+            diagnostics=diag.as_dict(), assessment=summarizer.last_assessment, **counts,
         )
     except VerdictError as exc:
         if not getattr(exc, "diagnostics", None):

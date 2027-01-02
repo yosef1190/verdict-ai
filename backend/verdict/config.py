@@ -12,6 +12,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 OXYLABS_SCRAPE_ENDPOINT = "https://webapi.oxylabs.io/v1/scrape"
+OXYLABS_SEARCH_ENDPOINT = "https://webapi.oxylabs.io/v1/search"
+OPENAI_CHAT_ENDPOINT = "https://api.openai.com/v1/chat/completions"
+DEFAULT_OPENAI_MODEL = "gpt-6.1-terra"
 NVIDIA_CHAT_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 GEMINI_BASE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
 OPENROUTER_CHAT_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
@@ -85,6 +88,7 @@ class Settings:
     gemini_endpoint: str = GEMINI_BASE_ENDPOINT
     openrouter_models: list[str] = field(default_factory=lambda: list(DEFAULT_FREE_MODELS))
     oxylabs_endpoint: str = OXYLABS_SCRAPE_ENDPOINT
+    oxylabs_search_endpoint: str = OXYLABS_SEARCH_ENDPOINT
     openrouter_endpoint: str = OPENROUTER_CHAT_ENDPOINT
     openrouter_models_endpoint: str = OPENROUTER_MODELS_ENDPOINT
     max_chars: int = 30_000
@@ -93,6 +97,9 @@ class Settings:
     timeout: int = 300
     max_workers: int = 3
     report_dir: Path = PROJECT_ROOT / "reports"
+    openai_api_key: str = ""
+    openai_model: str = DEFAULT_OPENAI_MODEL
+    openai_endpoint: str = OPENAI_CHAT_ENDPOINT
 
     @classmethod
     def from_env(
@@ -102,6 +109,7 @@ class Settings:
         openrouter_api_key: str | None = None,
         nvidia_api_key: str | None = None,
         gemini_api_key: str | None = None,
+        openai_api_key: str | None = None,
         models: list[str] | None = None,
         report_dir: str | Path | None = None,
         max_chars: int | None = None,
@@ -115,6 +123,9 @@ class Settings:
         )
 
         return cls(
+            openai_api_key=(openai_api_key if openai_api_key is not None else os.getenv("OPENAI_API_KEY", "").strip()),
+            openai_model=os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL,
+            openai_endpoint=os.getenv("OPENAI_ENDPOINT", OPENAI_CHAT_ENDPOINT).strip() or OPENAI_CHAT_ENDPOINT,
             oxylabs_api_key=(
                 oxylabs_api_key
                 if oxylabs_api_key is not None
@@ -148,6 +159,8 @@ class Settings:
             ),
             oxylabs_endpoint=os.getenv("OXYLABS_ENDPOINT", OXYLABS_SCRAPE_ENDPOINT).strip()
             or OXYLABS_SCRAPE_ENDPOINT,
+            oxylabs_search_endpoint=os.getenv("OXYLABS_SEARCH_ENDPOINT", OXYLABS_SEARCH_ENDPOINT).strip()
+            or OXYLABS_SEARCH_ENDPOINT,
             openrouter_endpoint=os.getenv("OPENROUTER_ENDPOINT", OPENROUTER_CHAT_ENDPOINT).strip()
             or OPENROUTER_CHAT_ENDPOINT,
             openrouter_models_endpoint=os.getenv(

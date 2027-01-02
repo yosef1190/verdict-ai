@@ -25,7 +25,6 @@ from verdict.models import SearchResult, Source, SourceSummary
 from verdict.openrouter_client import Completion
 from verdict.product import build_research_queries
 from verdict.report import normalize_report_sections
-from verdict.scoring import calibrate_scores, compute_score_totals
 from verdict.search import dedupe_key
 from verdict.summarizer import Summarizer
 
@@ -155,7 +154,6 @@ class ProductSummarizer:
     def __init__(self, *, confident: bool = True):
         self.confident = confident
         self.report_calls = []
-        self.last_calibration = {}
         self._client = SimpleNamespace(complete=self._complete)
 
     def _complete(self, messages, *, temperature=0.2, max_tokens=1600):
@@ -199,38 +197,8 @@ class ProductSummarizer:
                 "### Evidence about the product\nMeasured battery and performance observations.\n",
                 "fake/model",
             )
-        return Completion(self._report_body(user), "fake/model")
-
-    def _report_body(self, prompt):
-        # Synthetic model output for the offline MacBook integration fixture.
-        from verdict.scoring import SCORE_WEIGHTS
-        scores = {group: {key: maximum if self.confident else maximum // 2
-                          for key, maximum in weights.items()}
-                  for group, weights in SCORE_WEIGHTS.items()}
-        urls = re.findall(r"\[(\d+)\] [^\n]+\nURL: ([^\n]+)", prompt)
-        primary = next((int(n) for n, url in urls if url == PRIMARY_URL), None)
-        review = next((int(n) for n, url in urls if "rtings.com" in url), None)
-        community = next((int(n) for n, url in urls if "reddit.com" in url), None)
-        def finding(text, source, basis):
-            return {"text": text, "sources": [source] if source else [], "basis": basis}
-        return json.dumps({
-            "snapshot": finding("Consider it if the tested display and battery fit your needs.", review, "inference"),
-            "overview": [finding("The listing describes a 15-inch M3 MacBook Air.", primary, "seller")],
-            "discovered": [finding("The manufacturer battery claim needs comparison with test conditions.", review, "inference")],
-            "positive": [finding("The simulated review includes battery measurements.", review, "independent")],
-            "warnings": [finding("An owner reports SSD wear; one account cannot establish a pattern.", community, "customer")],
-            "decision": {
-                "consider": finding("Consider it for the display and portable design.", review, "inference"),
-                "avoid": None,
-                "before": finding("Check the listed configuration and price.", primary, "inference"),
-            },
-            "score_reasons": {
-                "product_credibility": finding("The simulated review includes battery testing.", review, "independent"),
-                "evidence_strength": finding("One community account is available.", community, "customer"),
-                "purchasing_confidence": None,
-            },
-            "scores": scores,
-        })
+        from verdict.errors import LLMError
+        raise LLMError("Assessment provider unavailable in this failure-path fixture")
 
     def derive_research_plan(self, source):
         from verdict.models import ResearchPlan
@@ -260,10 +228,9 @@ class ProductSummarizer:
         self.report_calls.append({"query": query, "coverage": coverage})
         summarizer = Summarizer(self._client, Settings())
         result = summarizer.build_product_report(
-            product, query, summaries, product_url=product_url, focus=focus, coverage=coverage, ledger=ledger
+            product, query, summaries, product_url=product_url, focus=focus, ledger=ledger
         )
-        self.last_calibration = summarizer.last_calibration
-        self.last_score = summarizer.last_score
+        self.last_assessment = summarizer.last_assessment
         self.last_claims = summarizer.last_claims
         return result
 
@@ -344,21 +311,6 @@ def test_identity_check_rejects_unrelated_model():
     assert check.accepted is False
 
 
-def test_score_calibration_caps_single_retailer_source():
-    totals = compute_score_totals({
-        "product_credibility": {"product_legitimacy": 20, "brand_credibility": 10},
-        "evidence_strength": {"source_reliability": 25, "independent_source_coverage": 20},
-        "purchasing_confidence": {"available_evidence": 35, "confidence_in_the_recommendation": 10},
-    })
-    calibrated, info = calibrate_scores(totals, {
-        "independent_count": 0, "professional_count": 0,
-        "customer_count": 0, "unique_domains": 1,
-    })
-    assert calibrated["evidence_strength"] <= 25
-    assert calibrated["verdict"] <= 40
-    assert info["inconclusive"] is True
-
-
 def test_report_sections_and_citation_repair():
     body = "# 🏆 Overall Verdict\n\nSome text [1][99].\n\n## Product Overview\n\nDetails.\n"
     cleaned, removed = strip_invalid_citations(body, 2)
@@ -402,18 +354,10 @@ def test_full_product_investigation_prefers_independent_sources_and_repairs_repo
     assert diag["evidence_counts"]["expert"] >= 2
     assert diag["evidence_counts"]["community"] >= 1
     assert diag["source_accounting"]["independent_domains"] >= 3
-    assert diag["score_summary"]["verdict"] <= 100
+    assert diag["assessment"]["recommendation"] == "Inconclusive"
     assert diag["source_accounting"]["usable"] == sum(diag["evidence_counts"].values())
     assert "user_id" not in str(diag)
     assert "test-key" not in str(diag)
-
-
-def test_calibration_caps_ai_confidence_to_evidence(monkeypatch):
-    result, _, _ = _run_product(monkeypatch, mode="light", confident=False)
-    summary = result.diagnostics["score_summary"]
-    assert summary["evidence"] <= summary["evidence_cap"]
-    assert summary["quality"] is None
-    assert summary["verdict"] is None
 
 
 def test_retailer_only_evidence_cannot_produce_confident_score(monkeypatch):
@@ -434,9 +378,8 @@ def test_retailer_only_evidence_cannot_produce_confident_score(monkeypatch):
         pipeline.ResearchRequest(text=PRIMARY_URL, mode="light", engine="yahoo"),
         _settings(),
     )
-    summary = result.diagnostics["score_summary"]
-    assert summary["evidence"] <= 24
-    assert summary["verdict"] is None
+    summary = result.diagnostics["assessment"]
+    assert summary["score"] is None
     assert result.diagnostics["source_accounting"]["independent_domains"] == 0
     assert "**Recommendation: Inconclusive**" in result.markdown
 
@@ -480,21 +423,6 @@ def test_admin_diagnostics_requires_secret_and_hides_pii(monkeypatch, tmp_path):
     assert "owner@example.com" not in str(body)
     assert "sk-abcdefghijklmnop" not in str(body)
     assert "[redacted]" in str(body)
-
-
-def test_malformed_json_never_produces_fabricated_verdict():
-    from verdict.scoring import parse_score_json, compute_score_totals, apply_structured_scores
-
-    # Malformed JSON must not yield a usable score set.
-    assert parse_score_json("not json at all {{{") is None
-    assert parse_score_json('{"product_credibility": {"product_legitimacy": "abc"}}') is None
-    assert compute_score_totals("garbage") is None
-
-    md = "# Verdict\n\n**Verdict Score: 50/100**\n\n```json\n{bad json}\n```\n"
-    out, totals = apply_structured_scores(md, parse_score_json(md))
-    assert totals is None
-    # Original score line must not be overwritten with 0.
-    assert "Verdict Score: 0/100" not in out
 
 
 def test_seller_product_page_never_counts_as_independent():

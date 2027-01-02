@@ -137,6 +137,7 @@ class Job:
         self.stage_timings: dict = {}
         self.metrics: dict = {}
         self.diagnostics: dict = {}
+        self.assessment: dict | None = None
         self.created = time.time()
         self.finished: float | None = None
         self.lock = threading.Lock()
@@ -181,8 +182,14 @@ class Job:
                     html=self.html,
                     sources=self.sources,
                     models=self.models,
+                    assessment=self.assessment,
                 )
             return data
+
+
+def _missing_assessment_column(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return "assessment" in message and ("column" in message or "schema cache" in message)
 
 
 def _supabase_update_job(job_id: str, data: dict) -> None:
@@ -191,6 +198,9 @@ def _supabase_update_job(job_id: str, data: dict) -> None:
     try:
         sb.table("research_jobs").update(data).eq("id", job_id).execute()
     except Exception as exc:  # noqa: BLE001
+        if "assessment" in data and _missing_assessment_column(exc):
+            _supabase_update_job(job_id, {k: v for k, v in data.items() if k != "assessment"})
+            return
         logger.warning("Failed to update job %s: %s", job_id, exc)
 
 
@@ -250,6 +260,14 @@ def _supabase_record_investigation(job: Job) -> None:
         ).execute()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to record investigation %s: %s", job.id, exc)
+        return
+    if job.assessment is not None:
+        try:
+            sb.table("investigations").update({"assessment": job.assessment}).eq("id", job.id).execute()
+        except Exception as exc:  # noqa: BLE001
+            if not _missing_assessment_column(exc):
+                logger.warning("Failed to save assessment for %s: %s", job.id, exc)
+
 
 
 _REDACT_PATTERNS = (
@@ -334,6 +352,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                 job.html = html
                 job.sources = result.sources
                 job.models = result.models
+                job.assessment = getattr(result, "assessment", None)
                 job.stage_timings = getattr(result, "stage_timings", {}) or {}
                 job.diagnostics = dict(getattr(result, "diagnostics", {}) or {})
                 job.diagnostics["research_id"] = job.id
@@ -385,6 +404,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                             "html": job.html,
                             "sources": job.sources,
                             "models": job.models,
+                            "assessment": job.assessment,
                             "stage_timings": job.stage_timings,
                             "metrics": job.metrics,
                             "updated_at": "now()",
@@ -505,6 +525,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                 html=job_data.get("html") or "",
                 sources=job_data.get("sources") or [],
                 models=job_data.get("models") or [],
+                assessment=job_data.get("assessment"),
                 stage_timings=job_data.get("stage_timings") or {},
                 error=job_data.get("error", ""),
             )

@@ -1,5 +1,8 @@
 # Research accounting and scoring audit
 
+The scoring section below describes the previous implementation. The current
+assessment design is documented in [Product judgment](product-judgment.md).
+
 ## Findings
 
 The previous website path in `backend/verdict/pipeline.py:run_review` summarized

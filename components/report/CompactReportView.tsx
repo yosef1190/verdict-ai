@@ -23,18 +23,18 @@ export default function CompactReportView({
           <h1 id="compact-snapshot" className="font-serif text-4xl text-verdict-ink dark:text-verdict-cream">
             {report.score == null ? "Score unavailable" : <>{report.score}<span className="text-xl text-verdict-muted"> / 100</span></>}
           </h1>
-          <span className={`rounded-full px-3 py-1 text-sm font-medium ${/avoid|not recommended/i.test(report.recommendation) ? "bg-verdict-rose text-verdict-red" : /inconclusive|caution|questionable/i.test(report.recommendation) ? "bg-verdict-sand text-verdict-amber" : "bg-verdict-mint text-verdict-forest"}`}>{report.recommendation}</span>
+          <span className={`rounded-full px-3 py-1 text-sm font-medium ${/avoid|not recommended/i.test(report.recommendation) ? "bg-verdict-rose text-verdict-red" : /inconclusive|caution|questionable|reservations/i.test(report.recommendation) ? "bg-verdict-sand text-verdict-amber" : "bg-verdict-mint text-verdict-forest"}`}>{report.recommendation}</span>
           <span className="text-sm text-verdict-muted">Confidence · {report.confidence}</span>
         </div>
         <p className="mt-4 text-base leading-relaxed text-verdict-ink dark:text-verdict-cream">
           <InlineText text={report.summary} onCitation={onCitation} />
         </p>
         <details className="mt-5 border-t border-verdict-line pt-4">
-          <summary className="cursor-pointer text-sm font-medium text-verdict-forest">How the score is calculated</summary>
+          <summary className="cursor-pointer text-sm font-medium text-verdict-forest">{report.judgmentStyle ? "Why this verdict" : "How the score is calculated"}</summary>
           <p className="mt-3 text-sm leading-relaxed text-verdict-muted"><InlineText text={report.explanation} onCitation={onCitation} /></p>
           {report.details.length > 0 && (
             <ul className="mt-3 space-y-2 text-sm leading-relaxed text-verdict-muted">
-              {report.details.map((detail, index) => <li key={index}>{detail.replace(/\*\*/g, "")}</li>)}
+              {report.details.map((detail, index) => <li key={index}><InlineText text={detail.replace(/\*\*/g, "")} onCitation={onCitation} /></li>)}
             </ul>
           )}
         </details>

@@ -6,7 +6,7 @@ import ReportView from "@/components/report/ReportView";
 import ReportSkeleton from "@/components/report/ReportSkeleton";
 
 type Status = { version: string; engines: string[]; ai_ready: boolean; scrape_ready: boolean };
-type Report = { title: string; markdown: string; html: string };
+type Report = { title: string; markdown: string; html: string; assessment?: unknown };
 type Step = { text: string; done: boolean };
 type Mode = "light" | "medium" | "deep";
 
@@ -224,6 +224,7 @@ export default function Research() {
         <div ref={reportRef}>
           <ReportView
             markdown={report.markdown}
+            assessment={report.assessment}
             title={report.title || "Verdict research report"}
             copied={copied}
             onCopy={copy}

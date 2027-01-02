@@ -6,10 +6,11 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
-from .config import OXYLABS_SCRAPE_ENDPOINT
+from .config import OXYLABS_SCRAPE_ENDPOINT, OXYLABS_SEARCH_ENDPOINT
 from .errors import OxylabsError
 from .models import SearchResult
 from .search import ENGINES, SearchAttempt, build_search_url, parse_search_results
@@ -105,6 +106,7 @@ class OxylabsClient:
         api_key: str,
         *,
         endpoint: str = OXYLABS_SCRAPE_ENDPOINT,
+        search_endpoint: str = OXYLABS_SEARCH_ENDPOINT,
         timeout: int = 300,
         retries: int = 2,
     ) -> None:
@@ -113,6 +115,7 @@ class OxylabsClient:
                 "OXYLABS_API_KEY is not set. Add it to .env or pass --oxylabs-key."
             )
         self.endpoint = endpoint
+        self.search_endpoint = search_endpoint
         self.timeout = timeout
         self.retries = max(0, retries)
         self.session = requests.Session()
@@ -224,12 +227,49 @@ class OxylabsClient:
         fallback_limit: int = 2,
         timeout: int | None = None,
     ) -> tuple[list[SearchResult], list[dict[str, object]]]:
-        """Scrape SERPs with bounded engine fallbacks and per-provider diagnostics."""
+        """Use the search API first, with scraped search engines as fallbacks."""
 
         if engine not in ENGINES:
             raise OxylabsError(
                 f"Unknown search engine '{engine}'. Choose from: {', '.join(ENGINES)}"
             )
+
+        attempts: list[dict[str, object]] = []
+        started = time.monotonic()
+        try:
+            response = self.session.post(
+                self.search_endpoint,
+                json={"query": query, "max_results": max(1, min(limit, 20))},
+                timeout=min(int(timeout or 35), self.timeout),
+            )
+            if not response.ok:
+                raise OxylabsError(f"Search API HTTP {response.status_code}")
+            data = response.json()
+            rows = data.get("results", []) if isinstance(data, dict) else []
+            results = []
+            seen_urls = set()
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                url = row.get("url")
+                if not isinstance(url, str) or urlparse(url).scheme not in ("http", "https") or not urlparse(url).netloc or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                title = row.get("title")
+                outline = row.get("outline")
+                snippet = " ".join(part for part in outline if isinstance(part, str)) if isinstance(outline, list) else (outline if isinstance(outline, str) else "")
+                results.append(SearchResult(title=title if isinstance(title, str) and title else url,
+                                            url=url, snippet=snippet, engine="oxylabs_search", query=query))
+                if len(results) >= max(1, min(limit, 20)):
+                    break
+            if not results:
+                raise OxylabsError("Search API returned no usable results")
+            attempts.append({"engine": "oxylabs_search", "status": "ok", "result_count": len(results),
+                             "error": "", "duration_seconds": round(time.monotonic() - started, 2), "fallback": False})
+            return results, attempts
+        except (requests.RequestException, ValueError, OxylabsError) as exc:
+            attempts.append({"engine": "oxylabs_search", "status": "error", "result_count": 0,
+                             "error": str(exc)[:300], "duration_seconds": round(time.monotonic() - started, 2), "fallback": False})
 
         order = [engine]
         if fallback:
@@ -238,7 +278,6 @@ class OxylabsClient:
             ][: max(0, fallback_limit)]
             order.extend(fallbacks)
         search_timeout = min(int(timeout or 35), self.timeout)
-        attempts: list[dict[str, object]] = []
 
         for name in order:
             search_url = build_search_url(name, query, limit)

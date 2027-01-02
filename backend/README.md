@@ -28,7 +28,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 test -f .env || cp .env.example .env   # keep the existing .env if present
-# edit .env and add OXYLABS_API_KEY and GEMINI_API_KEY (OPENROUTER_API_KEY optional fallback)
+# edit .env and add OXYLABS_API_KEY and OPENAI_API_KEY (other AI keys are optional fallbacks)
 python app.py models        # list currently available free OpenRouter models
 python app.py review        # research a product and write a Verdict report
 python app.py interactive   # paste a link or type a search
@@ -48,14 +48,16 @@ The included `.env` already contains the Oxylabs key you supplied. It is gitigno
 
 ## AI providers
 
-The AI chain is **NVIDIA NIM → Gemini → OpenRouter**. Each request goes to NVIDIA first; if it errors, is rate limited, or returns nothing, the same request is retried on Gemini, then on OpenRouter free models. If a provider's key is rejected, that provider is skipped for the rest of the run.
+The AI chain is **OpenAI → NVIDIA NIM → Gemini → OpenRouter**. Failed requests fall back in that order. Providers with rejected credentials or exhausted account quotas are skipped for the rest of the run.
 
 ```
-NVIDIA_API_KEY=...        # https://build.nvidia.com  (primary)
+OPENAI_API_KEY=...        # https://platform.openai.com/api-keys (primary)
+OPENAI_MODEL=gpt-6.1-terra # optional
+NVIDIA_API_KEY=...        # https://build.nvidia.com  (fallback 1)
 NVIDIA_MODELS=meta/muse-glimmer-30b   # optional, comma-separated
-GEMINI_API_KEY=...        # https://aistudio.google.com/apikey  (fallback 1)
+GEMINI_API_KEY=...        # https://aistudio.google.com/apikey  (fallback 2)
 GEMINI_MODELS=gemini-flash-latest   # optional, comma-separated, tried in order
-OPENROUTER_API_KEY=...    # fallback 2
+OPENROUTER_API_KEY=...    # fallback 3
 ```
 
 Any one key alone works. With neither, the tool runs in extract-only mode. Reports list which model wrote them in the footer. Google changes model names often, so the default is the `gemini-flash-latest` alias; pin an exact id in `GEMINI_MODELS` if you want a fixed model.
@@ -180,12 +182,17 @@ Reports are written to `reports/` by default. Use `--out DIR` to change that or 
 *AI summaries can be wrong. Verify critical facts against the linked sources.*
 ```
 
-`review` reports follow the Verdict format instead: an overall Verdict Score, three component scores (Product Credibility, Evidence Strength, Purchasing Confidence), a recommendation, product overview, positives, problems and red flags, customer feedback, claims vs reality, value for money, brand trustworthiness, alternatives, who should buy or avoid it, and a final recommendation. The model supplies per-category integers in a JSON block; the application computes the totals, and the score, recommendation, and confidence are explicitly tied to the strength of the collected evidence.
+`review` reports use a holistic AI assessment with a 0–100 product score when
+the evidence supports a decision, a separate Low/Medium/High research confidence
+level, and a recommendation. A second model pass checks the assessment against
+the cited evidence. The report can be inconclusive. See
+[`docs/product-judgment.md`](../docs/product-judgment.md) for the assessment
+schema, validation and database migration.
 
 ## How it works
 
 1. **Scrape** — `verdict/oxylabs_client.py` posts to `https://webapi.oxylabs.io/v1/scrape` with `{"url": ..., "output": ["html"], "run_js": false}` and a Bearer token, exactly like the Oxylabs example. Transient `429`/`5xx` responses are retried with backoff.
-2. **Search** — the same Oxylabs client scrapes a search-engine results page (Yahoo by default, with Brave, DuckDuckGo, Bing, and Google as alternatives). `verdict/search.py` parses organic results, unwraps redirect links, drops ads and internal links, and normalizes tracking parameters. If one engine yields nothing, the others are tried. Yahoo is the default because it is the most reliable through Oxylabs' generic scraper.
+2. **Search** — the Oxylabs client posts `{"query": ..., "max_results": ...}` to `https://webapi.oxylabs.io/v1/search` with the same Bearer token. If that endpoint fails or returns no usable results, the client falls back to scraping search-engine results through `/v1/scrape`. `verdict/search.py` parses the fallback pages.
 3. **Extract** — `verdict/extract.py` uses Trafilatura (with a BeautifulSoup fallback) to isolate article text and pull title, author, description, and publish date.
 4. **Summarize** — `verdict/summarizer.py` creates a per-source summary. Pages that exceed `VERDICT_MAX_CHARS` are chunked, each chunk is summarized, and the notes are reduced into one summary.
 5. **Report** — a final OpenRouter call produces the report with inline `[n]` citations. Verdict appends the numbered sources and model attribution so citations always line up.
@@ -205,11 +212,14 @@ All settings can live in `.env`.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `OXYLABS_API_KEY` | — | Oxylabs Bearer token |
-| `NVIDIA_API_KEY` | — | NVIDIA NIM API key (primary AI) |
+| `OPENAI_API_KEY` | — | OpenAI API key (primary AI, server-side only) |
+| `OPENAI_MODEL` | `gpt-6.1-terra` | OpenAI chat model |
+| `OPENAI_ENDPOINT` | OpenAI Chat Completions API | Override for testing/proxies |
+| `NVIDIA_API_KEY` | — | NVIDIA NIM API key (fallback 1) |
 | `NVIDIA_MODELS` | `meta/muse-glimmer-30b` | Comma-separated NVIDIA models, tried in order |
-| `GEMINI_API_KEY` | — | Gemini API key (fallback 1) |
+| `GEMINI_API_KEY` | — | Gemini API key (fallback 2) |
 | `GEMINI_MODELS` | `gemini-flash-latest` | Comma-separated Gemini models, tried in order |
-| `OPENROUTER_API_KEY` | — | OpenRouter API key (fallback 2) |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key (fallback 3) |
 | `OPENROUTER_MODELS` | curated free list | Comma-separated OpenRouter fallback models |
 | `OPENROUTER_MODEL` | — | Single model; appends the curated list as fallback |
 | `VERDICT_MAX_CHARS` | `30000` | Max characters per source sent to the AI |
@@ -217,6 +227,7 @@ All settings can live in `.env`.
 | `VERDICT_WORKERS` | `3` | Concurrent scrapes for multiple pasted links |
 | `VERDICT_REPORT_DIR` | `reports/` | Output directory |
 | `OXYLABS_ENDPOINT` | Oxylabs web API | Override for testing/proxies |
+| `OXYLABS_SEARCH_ENDPOINT` | `https://webapi.oxylabs.io/v1/search` | Override the search API endpoint |
 | `OPENROUTER_ENDPOINT` | OpenRouter chat API | Override for testing/proxies |
 
 CLI flags `--oxylabs-key`, `--openrouter-key`, `--model`, `--out`, `--max-chars`, and `--workers` override the environment.

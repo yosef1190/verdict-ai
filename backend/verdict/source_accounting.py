@@ -60,8 +60,10 @@ def source_type(url: str, title: str, content: str, brand: str) -> str:
     if _host_in(host, _RETAIL) or re.search(r"(^|\.)amazon\.(co\.uk|de|ca|com\.au)$", host):
         return "customer" if re.search(r"/(product-reviews|customer-reviews|reviews)/", path) else "retailer"
     review_title = re.search(r"\b(review|tested|testing|benchmark|hands.on)\b", normalized(title))
-    if (_host_in(host, _EXPERT + _NEWS) and review_title
-            and re.search(r"\b(review|tested|testing|benchmark|hands.on)\b", text)):
+    first_hand = re.search(r"\b(?:we tested|i tested|our tests?|my testing|through its paces)\b", text)
+    review_path = bool(re.search(r"review", path))
+    if (_host_in(host, _EXPERT + _NEWS) and
+            (review_title or (review_path and first_hand))):
         return "expert"
     if _host_in(host, _NEWS) or _host_in(host, _EXPERT):
         return "news"

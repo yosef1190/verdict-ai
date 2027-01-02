@@ -8,15 +8,14 @@ import re
 from collections.abc import Mapping
 
 from .config import Settings
-from .compact_report import COMPACT_PROMPT, COMPACT_SYSTEM_PROMPT, parse_compact_json, render_compact
 from .audited_report import analyze_claims, render_audited
+from .judgment import assess_product
 from .source_accounting import SourceLedger
-from .evidence import classify_source, evidence_coverage
+from .evidence import classify_source
 from .errors import LLMError, OpenRouterError
 from .extract import chunk_text, truncate
 from .models import ResearchPlan, Source, SourceSummary
 from .llm import LLMClient
-from .scoring import score_schema_markdown
 from .product import fallback_research_plan, same_page
 
 SYSTEM_PROMPT = """You are Verdict, a meticulous research analyst who turns web content into clear, accurate reports.
@@ -379,9 +378,8 @@ class Summarizer:
     def __init__(self, client: LLMClient, settings: Settings) -> None:
         self.client = client
         self.settings = settings
-        self.last_calibration: dict[str, object] = {}
         self.last_claims: list[dict] = []
-        self.last_score: dict = {}
+        self.last_assessment: dict = {}
 
     def _summarize(
         self,
@@ -592,45 +590,10 @@ class Summarizer:
         *,
         product_url: str = "",
         focus: str = "",
-        coverage: Mapping[str, object] | None = None,
-        ledger: SourceLedger | None = None,
+        ledger: SourceLedger,
     ) -> str:
-        if ledger is not None:
-            claims, error = analyze_claims(self.client, ledger, focus, self.settings.max_chars)
-            self.last_claims = [c.public() for c in claims]
-            body, self.last_score = render_audited(ledger, claims, error=error)
-            self.last_calibration = {"inconclusive": self.last_score["verdict"] is None}
-            return body
-        usable = [summary for summary in summaries if summary.summary.strip()]
-        if not usable:
-            raise OpenRouterError("There are no summaries to build a report from.")
-        if coverage is None:
-            coverage = evidence_coverage(usable, product_url=product_url)
-        prompt = COMPACT_PROMPT.format(
-            product=_clean(product, 300) or "Unknown product",
-            url=product_url or "unknown",
-            focus=_clean(focus, 300) or "general product evaluation",
-            blocks=_product_blocks(usable, self.settings.max_chars, product_url),
-            schema=score_schema_markdown(),
-        )
-        messages = [
-            {"role": "system", "content": COMPACT_SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ]
-        completion = self.client.complete(messages, temperature=0.2, max_tokens=4000)
-        data = parse_compact_json(completion.text)
-        if data is None:
-            try:
-                retry = self.client.complete(
-                    [*messages, {"role": "user", "content":
-                      "Return the complete JSON object with every score category. "
-                      "Use null or empty arrays for unsupported findings."}],
-                    temperature=0.1, max_tokens=4000,
-                )
-                data = parse_compact_json(retry.text)
-            except LLMError:
-                data = None
-        body, self.last_calibration = render_compact(
-            data, usable, product_url=product_url, coverage=coverage,
-        )
+        claims, error = analyze_claims(self.client, ledger, focus, self.settings.max_chars)
+        self.last_claims = [c.public() for c in claims]
+        self.last_assessment = assess_product(self.client, claims, ledger, focus)
+        body, _ = render_audited(ledger, claims, assessment=self.last_assessment, error=error)
         return body

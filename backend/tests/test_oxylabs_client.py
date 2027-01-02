@@ -89,3 +89,45 @@ def test_scrape_raises_on_api_error():
 def test_missing_key_is_rejected():
     with pytest.raises(OxylabsError, match="OXYLABS_API_KEY"):
         OxylabsClient("")
+
+
+def test_search_uses_search_api_and_preserves_attribution():
+    client = make_client()
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        return FakeResponse(200, {"state": "done", "results": [
+            {"title": "Hands-on review", "url": "https://example.org/review", "outline": ["Test results", "Battery"]},
+            {"title": "Duplicate", "url": "https://example.org/review"},
+            {"title": "Invalid", "url": "javascript:alert(1)"},
+        ]})
+
+    client.session.post = post
+    results, attempts = client.search_detailed("product review", limit=7)
+    assert calls[0][0] == "https://webapi.oxylabs.io/v1/search"
+    assert calls[0][1]["json"] == {"query": "product review", "max_results": 7}
+    assert len(results) == 1 and results[0].snippet == "Test results Battery"
+    assert results[0].query == "product review"
+    assert attempts[0]["engine"] == "oxylabs_search"
+
+
+def test_search_falls_back_to_existing_scraped_engine():
+    client = make_client()
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        if url == client.search_endpoint:
+            return FakeResponse(401, {"message": "Unauthorized"})
+        return FakeResponse(200, {"results": [{"html": '<html><a href="https://example.org/review"><h3>Review</h3></a></html>'}]})
+
+    client.session.post = post
+    # Exercise the fallback without depending on a particular engine's HTML.
+    from unittest.mock import patch
+    from verdict.models import SearchResult
+    with patch("verdict.oxylabs_client.parse_search_results", return_value=[SearchResult("Review", "https://example.org/review")]):
+        results, attempts = client.search_detailed("product", engine="yahoo")
+    assert len(calls) == 2
+    assert results[0].url == "https://example.org/review"
+    assert attempts[0]["status"] == "error" and attempts[1]["status"] == "ok"

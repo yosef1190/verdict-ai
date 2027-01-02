@@ -10,7 +10,6 @@ from verdict.product import (
 from verdict.summarizer import Summarizer
 from verdict.config import Settings
 from verdict.openrouter_client import Completion
-from verdict.verdict_prompt import VERDICT_SYSTEM_PROMPT
 
 
 class FakeClient:
@@ -115,47 +114,3 @@ def test_derive_research_plan_prompts_use_the_page_text():
     prompt = "\n".join(message["content"] for message in client.calls[-1][0])
     assert "Sony WH-1000XM5" in prompt
     assert "Noise canceling headphones" in prompt
-
-
-def compact_payload():
-    from verdict.scoring import SCORE_WEIGHTS
-    return {
-        "snapshot": {"text": "Check the fit before buying.", "sources": [1], "basis": "inference"},
-        "overview": [{"text": "The seller lists the product.", "sources": [1], "basis": "seller"}],
-        "discovered": [], "positive": [], "warnings": [],
-        "decision": {"consider": None, "avoid": None, "before": None},
-        "score_reasons": {},
-        "scores": {group: {key: maximum for key, maximum in weights.items()}
-                   for group, weights in SCORE_WEIGHTS.items()},
-    }
-
-
-def test_build_product_report_uses_structured_prompt_and_sources():
-    client = FakeClient(json.dumps(compact_payload()))
-    summarizer = Summarizer(client, Settings(max_chars=1000))
-    summaries = [SourceSummary("Product", "https://shop.example.com/xm5", "Seller claims")]
-    report = summarizer.build_product_report("Sony WH-1000XM5", "review", summaries,
-                                             product_url=summaries[0].url)
-    assert report.startswith("# Verdict Snapshot")
-    assert "**Recommendation: Inconclusive**" in report
-    assert "**Confidence: Low**" in report
-    assert "No usable evidence found" in report
-    assert "https://shop.example.com/xm5" in report
-    messages, kwargs = client.calls[0]
-    from verdict.compact_report import COMPACT_SYSTEM_PROMPT
-    assert messages[0]["content"] == COMPACT_SYSTEM_PROMPT
-    assert "Role: Primary product page (seller claims)" in messages[1]["content"]
-    assert kwargs["max_tokens"] == 4000
-
-
-def test_incomplete_product_report_retries_then_fails_closed():
-    client = FakeClient('{"scores": {"product_credibility": {}}}')
-    summarizer = Summarizer(client, Settings())
-    report = summarizer.build_product_report(
-        "Widget", "review", [SourceSummary("Product", "https://shop.example/p", "Seller claims")],
-        product_url="https://shop.example/p",
-    )
-    assert len(client.calls) == 2
-    assert "Verdict Score: Unavailable" in report
-    assert "Recommendation: Inconclusive" in report
-    assert summarizer.last_calibration["totals"] is None

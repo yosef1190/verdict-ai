@@ -16,11 +16,11 @@ const problems = [
   ["Buried negative experiences", "The complaints that matter sit on page twelve—or on a forum."],
 ];
 const signals = [
-  ["Product Credibility", "Legitimacy 20, specification consistency 15, independent performance 20, customer experience 15, reliability 10, safety 5, brand 10, seller 5.", "M12 3l2.4 1.6 2.9-.2 1.2 2.7 2.5 1.5-.7 2.8 1.1 2.6-2 2.1-.2 2.9-2.8.9L12 21l-2.4-1.6-2.9.2-1.2-2.7-2.5-1.5.7-2.8L2.6 10l2-2.1.2.2-2.9 2.8-.9zM8.5 12.2l2.5 2.5 4.5-5"],
-  ["Evidence Strength", "Source reliability 25, independent coverage 20, exact matching 15, claim verification 15, recency 10, diversity 10, consistency 5.", "M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5"],
-  ["Purchasing Confidence", "Available evidence 35, unresolved risks 25, contradictions 15, missing information 15, recommendation confidence 10.", "M9 11a3 3 0 100-6 3 3 0 000 6zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5.5a3 3 0 010 5.5M18 14.5c2 .6 3 2.7 3 5.5"],
+  ["Product Credibility", "Performance, reliability, build and usability are assessed from the available findings.", "M12 3l2.4 1.6 2.9-.2 1.2 2.7 2.5 1.5-.7 2.8 1.1 2.6-2 2.1-.2 2.9-2.8.9L12 21l-2.4-1.6-2.9.2-1.2-2.7-2.5-1.5.7-2.8L2.6 10l2-2.1.2.2-2.9 2.8-.9zM8.5 12.2l2.5 2.5 4.5-5"],
+  ["Evidence Strength", "Confidence reflects source quality, relevance, consistency and the limits of the research.", "M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5"],
+  ["Buying considerations", "Seller credibility, customer experiences, unresolved risks and important trade-offs inform the recommendation.", "M9 11a3 3 0 100-6 3 3 0 000 6zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5.5a3 3 0 010 5.5M18 14.5c2 .6 3 2.7 3 5.5"],
 ];
-const bars = [["Product credibility", 82], ["Evidence strength", 74], ["Purchasing confidence", 78]] as const;
+
 const pros = ["Strong customer satisfaction", "Positive performance feedback", "Good value for money", "Multiple positive customer experiences"];
 const cons = ["Some durability complaints", "Inconsistent customer support experiences"];
 const old = ["Search dozens of websites", "Read hundreds of reviews", "Miss important negative feedback", "Struggle to identify suspicious reviews", "Spend hours researching"];
@@ -96,17 +96,17 @@ export default function Home() {
           <div className="steps">
             <article><p className="mono step">Step 01</p><h3 className="serif">Paste a Product Link</h3><p>Enter the URL of any product you are considering buying.</p><div className="chip url mono">shop.example.com/products/…</div></article>
             <article><p className="mono step">Step 02</p><h3 className="serif">Verdict Researches It</h3><p>Verdict analyzes available product information, reviews, discussions, customer experiences, and relevant trust signals.</p><div className="chips">{["Product page", "Retailer reviews", "Forums", "Q&A threads", "Return notes"].map((c) => <span key={c} className="chip mono">{c}</span>)}</div></article>
-            <article><p className="mono step">Step 03</p><h3 className="serif">Get Your Verdict</h3><p>Receive a detailed report with a Verdict Score, three component scores, strengths, concerns, potential red flags, and a clear final recommendation.</p><div className="mini"><Dial size={84} label /><div><b className="green">Recommended</b><span>4 strengths · 2 concerns</span></div></div></article>
+            <article><p className="mono step">Step 03</p><h3 className="serif">Get Your Verdict</h3><p>Receive a detailed report with a Verdict Score when evidence supports one, research confidence, strengths, concerns, and a final recommendation.</p><div className="mini"><Dial size={84} label /><div><b className="green">Recommended</b><span>4 strengths · 2 concerns</span></div></div></article>
           </div>
         </section>
 
         <section className="sec wrap" id="analyze">
-          <div className="head2"><div><Label n="03">What Verdict analyzes</Label><h2 className="serif big">Every signal that matters, weighed.</h2></div><p className="lede left">Three independent scores, calculated from category-level evidence, combine into one Verdict Score you can trust.</p></div>
+          <div className="head2"><div><Label n="03">What Verdict analyzes</Label><h2 className="serif big">Every signal that matters.</h2></div><p className="lede left">AI evaluates the findings together and explains its recommendation. Research confidence is reported separately.</p></div>
           <div className="grid">
             {signals.map(([t, d, p], i) => (
               <div className="cell" key={t}><div className="cell-top"><Icon d={p} /><span className="mono n">{String(i + 1).padStart(2, "00")}</span></div><h3>{t}</h3><p>{d}</p></div>
             ))}
-            <div className="cell dark-cell"><Dial size={150} dark /><div><p className="mono small">Combined into</p><h3 className="serif">One Verdict Score</h3></div></div>
+            <div className="cell dark-cell"><Dial size={150} dark /><div><p className="mono small">Summarized as</p><h3 className="serif">One Verdict Score</h3></div></div>
           </div>
         </section>
 
@@ -121,7 +121,7 @@ export default function Home() {
                 <p className="mono small">Verdict Score</p><p className="prod">Aurora Pro ANC Headphones</p>
                 <div className="center"><Dial size={300} /></div>
                 <div className="center"><span className="pill"><i />Recommended</span><p className="serif minor">with minor concerns</p></div>
-                <div className="bars">{bars.map(([k, v]) => (<div key={k}><p><span>{k}</span><b className="mono">{v}</b></p><div className="bar"><i style={{ width: `${v}%` }} /></div></div>))}</div>
+                <p className="muted">Research confidence · Medium</p>
               </aside>
               <div className="r-main">
                 <p className="mono small">Summary</p>
