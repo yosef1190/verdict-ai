@@ -367,25 +367,41 @@ def calibrate_scores(
         cap = min(cap, 72)
         reason += "; no customer or community evidence"
 
+    # Credibility is an estimate of what the evidence supports. An untested
+    # product is not necessarily poor, but cannot earn a near-perfect estimate.
+    credibility_cap = (60 if independent == 0 else 70 if independent == 1
+                       else 80 if independent == 2 else 85 if independent <= 5 else 100)
+    if professional == 0:
+        credibility_cap = min(credibility_cap, 70)
+    if customer == 0:
+        credibility_cap = min(credibility_cap, 90)
+    calibrated["product_credibility"] = min(calibrated["product_credibility"], credibility_cap)
+
     capped = {}
-    for key in ("evidence_strength", "purchasing_confidence", "verdict"):
+    for key in ("evidence_strength", "purchasing_confidence"):
         capped[key] = min(int(calibrated.get(key, 0)), cap)
     calibrated.update(capped)
     calibrated["purchasing_confidence"] = min(
         calibrated["purchasing_confidence"], calibrated["evidence_strength"] + 10
     )
+    # Recalculate from the three calibrated components using the same equal
+    # weights as compute_score_totals. Apply the ceiling last so a strong
+    # credibility estimate cannot undo the evidence limit.
+    verdict_cap = min(cap, 70) if (
+        independent <= 5 or professional == 0 or customer == 0
+    ) else min(100, cap + 15)
     calibrated["verdict"] = min(
-        calibrated["verdict"], calibrated["evidence_strength"] + 25
+        int(sum(calibrated[key] for key in SCORE_WEIGHTS) / 3 + 0.5),
+        calibrated["evidence_strength"] + 25,
+        verdict_cap,
     )
-    calibrated["verdict"] = int(
-        (calibrated["verdict"] + calibrated["product_credibility"]) / 2 + 0.5
-    )
-    calibrated["verdict"] = min(calibrated["verdict"], cap + 15)
 
     inconclusive = calibrated["evidence_strength"] < 50
     return calibrated, {
         "inconclusive": inconclusive,
         "cap": cap,
+        "verdict_cap": verdict_cap,
+        "credibility_cap": credibility_cap,
         "reason": reason,
         "independent_count": independent,
         "professional_count": professional,

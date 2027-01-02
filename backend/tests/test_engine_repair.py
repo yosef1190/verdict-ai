@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -105,9 +107,15 @@ class ProductOxylabs:
                 "status": "ok", "target_status": 200, "retries": 0,
                 "duration_seconds": 0.11, "error": "",
             }
-        title = url.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")
+        title = next((r.title for r in self.results if r.url == url), "MacBook Air 15-inch M3")
+        if "reddit.com" in url:
+            content = "Simulated owner discussion. I used the MacBook Air 15-inch M3 and noticed SSD wear."
+        elif "rtings.com" in url or "notebookcheck.net" in url:
+            content = "Simulated lab testing of MacBook Air 15-inch M3. We measured battery life and benchmarks."
+        else:
+            content = "Simulated hands-on review of MacBook Air 15-inch M3 display and performance."
         return SimpleNamespace(
-            html=_html(title, "Detailed independent measurements, owner reports, and pricing analysis. " * 8),
+            html=_html(title, content),
             url=url,
             status_code=200,
         ), {
@@ -158,50 +166,38 @@ class ProductSummarizer:
                 "### Evidence about the product\nMeasured battery and performance observations.\n",
                 "fake/model",
             )
-        return Completion(self._report_body(), "fake/model")
+        return Completion(self._report_body(user), "fake/model")
 
-    def _report_body(self):
-        if self.confident:
-            payload = (
-                '{"product_credibility":{"product_legitimacy":20,"specification_consistency":15,'
-                '"independent_performance_evidence":20,"customer_experiences":15,'
-                '"reliability_and_durability":10,"safety":5,"brand_credibility":10,"seller_authenticity":5},'
-                '"evidence_strength":{"source_reliability":25,"independent_source_coverage":20,'
-                '"exact_product_matching":15,"claim_verification":15,"source_recency":10,'
-                '"source_diversity":10,"evidence_consistency":5},'
-                '"purchasing_confidence":{"available_evidence":35,"unresolved_risks":20,'
-                '"source_contradictions":15,"missing_critical_information":15,'
-                '"confidence_in_the_recommendation":10}}'
-            )
-        else:
-            payload = (
-                '{"product_credibility":{"product_legitimacy":20,"specification_consistency":15,'
-                '"independent_performance_evidence":2,"customer_experiences":0,'
-                '"reliability_and_durability":0,"safety":0,"brand_credibility":10,"seller_authenticity":0},'
-                '"evidence_strength":{"source_reliability":25,"independent_source_coverage":5,'
-                '"exact_product_matching":15,"claim_verification":10,"source_recency":5,'
-                '"source_diversity":0,"evidence_consistency":0},'
-                '"purchasing_confidence":{"available_evidence":15,"unresolved_risks":10,'
-                '"source_contradictions":10,"missing_critical_information":10,'
-                '"confidence_in_the_recommendation":5}}'
-            )
-        return (
-            "# 🏆 Overall Verdict\n\n**Verdict Score: 92/100**\n\n"
-            "**Recommendation: 🏆 Top Recommendation**\n\n"
-            "## Product Overview\n\nIndependent reviews and tests are cited [1][2][3].\n\n"
-            "## What Looks Good\n\nMeasured battery life [1].\n\n"
-            "## What Real Customers Are Saying\n\nOwner reports [3].\n\n"
-            "## Claims vs Reality\n\nClaim compared with tests [1][2].\n\n"
-            "## Value for Money\n\nPricing [4].\n\n"
-            "## Problems and Red Flags\n\nMinor concerns [3].\n\n"
-            "## Who Should Buy It?\n\nMost buyers.\n\n"
-            "## Brand and Seller Trustworthiness\n\nEstablished brand [2].\n\n"
-            "## Alternatives\n\nNone.\n\n"
-            "## Who Should Avoid It?\n\nBudget shoppers.\n\n"
-            "## Final Recommendation\n\n**Verdict: 🏆 Top Recommendation — 92/100**\n\n"
-            "## Evidence Basis\n\nMultiple categories.\n\n"
-            f"```json\n{payload}\n```\n\nBogus citation [99]."
-        )
+    def _report_body(self, prompt):
+        # Synthetic model output for the offline MacBook integration fixture.
+        from verdict.scoring import SCORE_WEIGHTS
+        scores = {group: {key: maximum if self.confident else maximum // 2
+                          for key, maximum in weights.items()}
+                  for group, weights in SCORE_WEIGHTS.items()}
+        urls = re.findall(r"\[(\d+)\] [^\n]+\nURL: ([^\n]+)", prompt)
+        primary = next((int(n) for n, url in urls if url == PRIMARY_URL), None)
+        review = next((int(n) for n, url in urls if "rtings.com" in url), None)
+        community = next((int(n) for n, url in urls if "reddit.com" in url), None)
+        def finding(text, source, basis):
+            return {"text": text, "sources": [source] if source else [], "basis": basis}
+        return json.dumps({
+            "snapshot": finding("Consider it if the tested display and battery fit your needs.", review, "inference"),
+            "overview": [finding("The listing describes a 15-inch M3 MacBook Air.", primary, "seller")],
+            "discovered": [finding("The manufacturer battery claim needs comparison with test conditions.", review, "inference")],
+            "positive": [finding("The simulated review includes battery measurements.", review, "independent")],
+            "warnings": [finding("An owner reports SSD wear; one account cannot establish a pattern.", community, "customer")],
+            "decision": {
+                "consider": finding("Consider it for the display and portable design.", review, "inference"),
+                "avoid": None,
+                "before": finding("Check the listed configuration and price.", primary, "inference"),
+            },
+            "score_reasons": {
+                "product_credibility": finding("The simulated review includes battery testing.", review, "independent"),
+                "evidence_strength": finding("One community account is available.", community, "customer"),
+                "purchasing_confidence": None,
+            },
+            "scores": scores,
+        })
 
     def derive_research_plan(self, source):
         from verdict.models import ResearchPlan
@@ -291,16 +287,16 @@ def test_classifier_rejects_retailer_marketing_as_customer_reviews():
         url=PRIMARY_URL,
         summary="Free shipping and easy returns.",
     )
-    assert classify_source(retailer) == "Unverified content"
+    assert classify_source(retailer) == "Seller / retailer information"
     customer = SourceSummary(
         title="Customer reviews: Apple MacBook Air M3",
         url="https://www.bestbuy.com/site/reviews/6543210",
-        summary="Verified owners report battery satisfaction.",
+        summary="Verified purchase: I used the laptop for a week.",
     )
     assert classify_source(customer) == "Verified purchaser reviews"
     assert classify_source(
         SourceSummary(title="RTINGS MacBook Air review", url="https://www.rtings.com/laptop/reviews/apple/macbook-air-15-m3", summary="")
-    ) == "Independent laboratory testing"
+    ) == "Independent expert reviews"
 
 
 def test_identity_check_rejects_unrelated_model():
@@ -358,7 +354,8 @@ def test_full_product_investigation_prefers_independent_sources_and_repairs_repo
     assert missing_report_sections(result.markdown) == []
     assert "[99]" not in result.markdown
     assert "## Sources" in result.markdown
-    assert "Independent sources collected:" in result.markdown
+    assert "## Evidence Check" in result.markdown
+    assert "Purchase verification was unavailable" in result.markdown
 
     diag = result.diagnostics
     assert set(diag["generated_queries"]) == set(queries)
@@ -409,7 +406,7 @@ def test_retailer_only_evidence_cannot_produce_confident_score(monkeypatch):
     assert summary["evidence_strength"] <= 25
     assert summary["verdict"] <= 40
     assert summary["independent_count"] == 0
-    assert "Inconclusive evidence" in result.markdown
+    assert "**Recommendation: Inconclusive**" in result.markdown
 
 
 def test_provider_failure_is_logged_and_does_not_crash(monkeypatch):

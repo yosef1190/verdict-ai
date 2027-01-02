@@ -24,7 +24,7 @@ from verdict.models import ResearchPlan, SearchResult, Source, SourceSummary
 from verdict.llm import ai_available, build_llm
 from verdict.openrouter_client import fetch_free_models
 from verdict.oxylabs_client import OxylabsClient
-from verdict.evidence import evidence_coverage, strip_invalid_citations, validate_report
+from verdict.evidence import annotate_source, evidence_coverage, strip_invalid_citations, validate_report
 from verdict.pipeline import _evidence_section, select_evidence_sources
 from verdict.product import (
     build_research_queries,
@@ -511,14 +511,16 @@ def summarize_product_pages(
     sources: list[Source],
     *,
     quiet: bool,
+    product_name: str = "",
 ) -> list[SourceSummary]:
     summaries: list[SourceSummary] = []
 
     with working("Extracting evidence from the product page…", quiet):
         try:
-            summaries.append(
-                summarizer.summarize_product_source(product, primary=True)
-            )
+            summaries.append(annotate_source(
+                summarizer.summarize_product_source(product, primary=True), product,
+                product_url=product.url, product_name=product_name or product.title,
+            ))
         except LLMError as exc:
             if not quiet:
                 err_console.print(
@@ -529,7 +531,10 @@ def summarize_product_pages(
     for index, source in enumerate(sources, 1):
         with working(f"Summarizing source {index}/{total}: {short(source.title)}…", quiet):
             try:
-                summaries.append(summarizer.summarize_product_source(source))
+                summaries.append(annotate_source(
+                    summarizer.summarize_product_source(source), source,
+                    product_url=product.url, product_name=product_name or product.title,
+                ))
             except LLMError as exc:
                 if not quiet:
                     err_console.print(
@@ -673,7 +678,7 @@ def run_review_flow(
         summarizer = make_summarizer(settings)
 
     summaries = summarize_product_pages(
-        summarizer, product, sources, quiet=args.quiet
+        summarizer, product, sources, quiet=args.quiet, product_name=identity
     )
     if not summaries:
         raise VerdictError("The AI could not summarize any of the sources.")
@@ -691,6 +696,8 @@ def run_review_flow(
     body, removed = strip_invalid_citations(body, len(summaries))
     if removed:
         body += f"\n\n> **Citation check:** removed {removed} citation(s) with no matching source."
+    if body.lstrip().startswith("# Verdict Snapshot"):
+        return present_report(body, topic, settings, args)
     body, _ = normalize_report_sections(body)
 
     models = sorted({summary.model for summary in summaries if summary.model})

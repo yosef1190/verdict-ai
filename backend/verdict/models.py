@@ -34,6 +34,9 @@ class SourceSummary:
     model: str = ""
     snippet: str = ""
     error: str = ""
+    source_kind: str = ""
+    identity_match: str = ""
+    evidence_limit: str = ""
 
     @property
     def ok(self) -> bool:

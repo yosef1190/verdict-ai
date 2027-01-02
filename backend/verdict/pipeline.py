@@ -27,6 +27,8 @@ from .diagnostics import InvestigationDiagnostics
 from .errors import ExtractionError, LLMError, OxylabsError, VerdictError
 from .evidence import (
     INCONCLUSIVE_PHRASE,
+    annotate_source,
+    classify_candidate,
     classify_source,
     evidence_coverage,
     strip_invalid_citations,
@@ -266,6 +268,8 @@ def gather_search_sources(
     # Build a candidate queue large enough to backfill failed scrapes.
     candidate_pool = list(results)
     sources: list[Source] = []
+    partials: list[Source] = []
+    collected: set[str] = set()
     failures: list[str] = []
     failure_lock = threading.Lock()
     if not candidate_pool:
@@ -308,25 +312,31 @@ def gather_search_sources(
         workers = min(4, len(batch))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verdict-scrape") as pool:
             futures = {pool.submit(scrape_one, result): result for result in batch}
-            for future in as_completed(futures):
-                result = futures[future]
+            # Preserve the ranked order even when lower-ranked pages respond first.
+            for future, result in futures.items():
                 try:
                     source, _failure = future.result()
                 except Exception:  # noqa: BLE001 - individual branch failure is tolerated
                     source = None
-                if source is not None and result.url not in {s.url for s in sources}:
-                    sources.append(source)
-                    if diag is not None:
-                        diag.successful_extractions += 1
-                    progress(
-                        f"Read source {len(sources)}/{count}: {short(result.title)}"
-                    )
-                    if len(sources) >= count:
-                        break
+                if source is None:
+                    continue
+                key = dedupe_key(source.url)
+                if not key or key in collected:
+                    continue
+                collected.add(key)
+                if source.error:
+                    partials.append(source)
+                    continue
+                sources.append(source)
+                if diag is not None:
+                    diag.successful_extractions += 1
+                progress(f"Read source {len(sources)}/{count}: {short(result.title)}")
+                if len(sources) >= count:
+                    break
         if len(sources) >= count:
             break
 
-    return sources[:count] if len(sources) > count else sources, failures
+    return (sources + partials)[:count], failures
 
 
 _SOURCE_PRIORITY: dict[str, int] = {
@@ -379,7 +389,7 @@ def select_evidence_sources(
             product_model=model_tokens,
             product_asin=product_asin,
         )
-        cls = classify_source(
+        cls = classify_candidate(
             SourceSummary(title=result.title, url=result.url, summary=result.snippet),
             product_url=product_url,
         )
@@ -402,7 +412,15 @@ def select_evidence_sources(
     selected: list[SearchResult] = []
     domain_counts: dict[str, int] = {}
     class_counts: dict[str, int] = {}
-    for score, result, cls in scored:
+    # Reserve a place in the initial scrape set for a customer discussion or
+    # review when one is available. Classification here is only a search hint.
+    customer = next((item for item in scored if item[2] in
+                     ("Community discussions", "Verified purchaser reviews")), None)
+    ordered = list(scored)
+    if customer and target_count > 1:
+        ordered.remove(customer)
+        ordered.insert(min(target_count - 1, len(ordered)), customer)
+    for score, result, cls in ordered:
         if len(selected) >= pool_size:
             break
         host = (urlparse(result.url).hostname or "").lower().removeprefix("www.")
@@ -438,7 +456,8 @@ def dedupe_queries(queries: Iterable[str]) -> list[str]:
 
 def _source_rows(summaries: list[SourceSummary]) -> list[dict]:
     return [
-        {"title": s.title or s.url, "url": s.url, "partial": bool(s.error)}
+        {"title": s.title or s.url, "url": s.url, "partial": bool(s.error),
+         "kind": s.source_kind, "identity_match": s.identity_match}
         for s in summaries
     ]
 
@@ -740,7 +759,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         counts = dict(
             search_queries=len(search_queries),
             sources_found=len(merged),
-            sources_accepted=len(sources),
+            sources_accepted=sum(not s.error for s in sources),
             sources_rejected=max(0, len(merged) - len(sources)),
             api_failures=len(failures),
         )
@@ -769,14 +788,20 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         _t = time.monotonic()
         progress("Extracting evidence from the product page")
         try:
-            summaries.append(summarizer.summarize_product_source(product, primary=True))
+            summaries.append(annotate_source(
+                summarizer.summarize_product_source(product, primary=True), product,
+                product_url=product.url or product_url, product_name=identity,
+            ))
         except LLMError as exc:
             llm_failures += 1
             diag.errors.append(f"Product page summary failed: {short(str(exc), 160)}")
         for index, source in enumerate(sources, 1):
             progress(f"Summarizing source {index}/{len(sources)}: {short(source.title)}")
             try:
-                summaries.append(summarizer.summarize_product_source(source))
+                summaries.append(annotate_source(
+                    summarizer.summarize_product_source(source), source,
+                    product_url=product.url or product_url, product_name=identity,
+                ))
             except LLMError as exc:
                 llm_failures += 1
                 diag.errors.append(f"Source summary failed: {short(source.title, 80)} ({short(str(exc), 120)})")
@@ -803,6 +828,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             focus=req.focus,
             coverage=coverage,
         )
+        compact = body.lstrip().startswith("# Verdict Snapshot")
         body, removed_citations = strip_invalid_citations(body, len(summaries))
         if removed_citations:
             diag.warnings.append(f"Removed {removed_citations} citations with no matching source.")
@@ -819,13 +845,15 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             **(totals or {}),
             "inconclusive": bool(calibration.get("inconclusive", False)),
             "cap": calibration.get("cap"),
+            "verdict_cap": calibration.get("verdict_cap"),
+            "credibility_cap": calibration.get("credibility_cap"),
             "reason": calibration.get("reason", ""),
             "independent_count": calibration.get("independent_count", coverage["independent_count"]),
             "professional_count": calibration.get("professional_count", coverage["professional_count"]),
             "customer_count": calibration.get("customer_count", coverage["customer_count"]),
             "unique_domains": calibration.get("unique_domains", coverage["unique_domains"]),
         }
-        if calibration.get("inconclusive"):
+        if calibration.get("inconclusive") and not compact:
             notice = f"\n\n> **Inconclusive evidence:** {INCONCLUSIVE_PHRASE}\n"
             lines = body.splitlines()
             inserted = False
@@ -842,17 +870,20 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             product_name=identity,
             product_url=product.url or product_url,
         )
-        if not validation.ok:
+        if not validation.ok and not compact:
             progress("Report validation flagged limitations")
             diag.warnings.extend(validation.problems)
             if validation.problems:
                 notes = "\n".join(f"> - {p}" for p in validation.problems)
                 body += "\n\n> **Validation notes:**\n" + notes
 
-        body, _missing = normalize_report_sections(body)
-        evidence = _evidence_section(summaries, product.url or product_url)
-        tail = product_sources_markdown(product.title or product_url, summaries, product.url or product_url)
-        markdown = body.rstrip() + "\n\n" + evidence + "\n\n" + tail
+        if compact:
+            markdown = body.rstrip()
+        else:
+            body, _missing = normalize_report_sections(body)
+            evidence = _evidence_section(summaries, product.url or product_url)
+            tail = product_sources_markdown(product.title or product_url, summaries, product.url or product_url)
+            markdown = body.rstrip() + "\n\n" + evidence + "\n\n" + tail
         models = sorted({s.model for s in summaries if s.model})
         mark("report_time", _t)
         timings.total_time = time.monotonic() - started

@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "dev:backend": "cd backend && python3 web.py",
-    "dev:all": "./dev.sh"
+    "dev:all": "./dev.sh",
+    "test:report": "node --test tests/compact-report.test.cjs"
   },
   "dependencies": {
     "@playwright/test": "^1.66.1",

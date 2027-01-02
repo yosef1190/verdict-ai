@@ -137,36 +137,18 @@ def test_no_score_leaves_text_untouched():
     assert apply_score_bands(md) == md
 
 
-def test_build_product_report_enforces_band(monkeypatch):
-    from verdict.config import Settings
+def test_compact_recommendation_comes_from_calibrated_score():
+    from verdict.compact_report import render_compact
     from verdict.models import SourceSummary
-    from verdict.openrouter_client import Completion
-    from verdict.summarizer import Summarizer
-
-    sections = [
-        "Overall Verdict", "Product Overview", "What Looks Good", "Problems and Red Flags",
-        "What Real Customers Are Saying", "Claims vs Reality", "Value for Money",
-        "Brand and Seller Trustworthiness", "Alternatives", "Who Should Buy It",
-        "Who Should Avoid It", "Final Recommendation",
-    ]
-    body = (
-        "# 🏆 Overall Verdict\n\n**Verdict Score: 12/100**\n\n"
-        "**Recommendation: Worth Considering**\n\n"
-        + "\n\n".join(f"## {name}\n\ntext" for name in sections[1:])
-        + "\n\nAvoid this product because the evidence of serious problems is strong and consistent."
-        + "\n\n```json\n"
-        + '{"product_credibility":{"product_legitimacy":12},'
-        + '"evidence_strength":{"source_reliability":12},'
-        + '"purchasing_confidence":{"available_evidence":12}}\n```'
+    scores = {group: {key: maximum for key, maximum in weights.items()}
+              for group, weights in SCORE_WEIGHTS.items()}
+    report, calibration = render_compact(
+        {"scores": scores, "recommendation": "Invented label"},
+        [SourceSummary("Review", "https://example.com", "Text")],
+        product_url="https://shop.example/p",
+        coverage={"independent_count": 6, "professional_count": 3,
+                  "customer_count": 1, "unique_domains": 6},
     )
-
-    class FakeClient:
-        def complete(self, messages, *, temperature=0.2, max_tokens=1600):
-            return Completion(body, "fake")
-
-    report = Summarizer(FakeClient(), Settings()).build_product_report(
-        "Widget", "widget review",
-        [SourceSummary(title="t", url="https://a.example", summary="s")],
-    )
-    assert "**Recommendation: 🔴 Strongly Not Recommended**" in report
-    assert "Worth Considering" not in report
+    assert calibration["totals"]["verdict"] == 92
+    assert "Top Recommendation" in report
+    assert "Invented label" not in report

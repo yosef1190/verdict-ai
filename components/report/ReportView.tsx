@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Moon, Sun } from "lucide-react";
 import { parseReport } from "@/lib/report/parseReport";
+import { parseCompactReport } from "@/lib/report/compactReport";
 import type { Source } from "@/lib/report/reportTypes";
 import AlternativesCarousel from "./AlternativesCarousel";
 import ClaimsList from "./ClaimsList";
@@ -17,6 +18,7 @@ import ScoreGauge from "./ScoreGauge";
 import SectionNav, { type NavItem } from "./SectionNav";
 import SourcesList from "./SourcesList";
 import ValueForMoney from "./ValueForMoney";
+import CompactReportView from "./CompactReportView";
 
 export default function ReportView({
   markdown,
@@ -36,6 +38,7 @@ export default function ReportView({
   onDeep: () => void;
 }) {
   const data = useMemo(() => parseReport(markdown, title), [markdown, title]);
+  const compact = useMemo(() => parseCompactReport(markdown), [markdown]);
   const reduceMotion = useReducedMotion();
   const sources = data.sections.sources ?? [];
   const [active, setActive] = useState("");
@@ -96,6 +99,8 @@ export default function ReportView({
 
   const handleCitation = useCallback((number: number) => {
     setHighlightedSource(number);
+    const sourceDetails = document.querySelector<HTMLDetailsElement>("#compact-sources");
+    if (sourceDetails) sourceDetails.open = true;
     document.getElementById(`source-${number}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     if (highlightTimer.current) clearTimeout(highlightTimer.current);
     highlightTimer.current = setTimeout(() => setHighlightedSource(null), 2200);
@@ -148,6 +153,10 @@ export default function ReportView({
         </button>
       </div>
 
+      {compact ? (
+        <CompactReportView report={compact} onCitation={handleCitation} highlighted={highlightedSource} copied={copied}
+          onCopy={onCopy} onDownload={onDownload} onNewResearch={onNewResearch} />
+      ) : <>
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
@@ -284,6 +293,7 @@ export default function ReportView({
         )}
       </div>
 
+      </>}
       {shared && (
         <div className="rv-print-hide fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full bg-verdict-ink px-4 py-2 text-sm text-white shadow-lift" role="status">
           Link copied

@@ -38,7 +38,7 @@ _BOILERPLATE_RE = re.compile(
     re.IGNORECASE,
 )
 _QUERY_PARAM_KEYS = ("k", "q", "query", "keyword", "keywords", "search")
-_QUERY_RE = re.compile(r"[^\w\s'&+./-]", re.UNICODE)
+_QUERY_RE = re.compile(r"[^\w\s'&+./:-]", re.UNICODE)
 _SLUG_ID_RE = re.compile(r"^(?:b0[a-z0-9]{8}|[a-z]?\d{5,}|ref=.*|\d+)$", re.IGNORECASE)
 
 
@@ -220,7 +220,9 @@ def build_research_queries(
     categorized: dict[str, list[str]] = {}
 
     def add(query: str, category: str) -> None:
-        query = finalize_search_query(query)
+        # Preserve the intent of complaint, owner and forum queries. Appending
+        # "review" to every query biases results toward editorial listings.
+        query = " ".join(_QUERY_RE.sub(" ", query).split())[:140].strip()
         if len(query) > 140:
             return
         key = query.casefold()
@@ -229,6 +231,7 @@ def build_research_queries(
         generated.append(query)
         categorized.setdefault(category, []).append(query)
 
+    ai_by_category: dict[str, list[str]] = {}
     for query in ai_queries:
         lowered = query.casefold()
         if any(marker in lowered for marker in ("reddit", "forum", "community")):
@@ -247,7 +250,30 @@ def build_research_queries(
             category = "claims_verification"
         else:
             category = "independent_review"
-        add(query, category)
+        ai_by_category.setdefault(category, []).append(query)
+
+    # The first four searches cover distinct evidence needs in every mode.
+    # Additional AI and claim-specific queries use the remaining budget.
+    balanced = (
+        ("independent_review", "{core} independent review"),
+        ("professional_testing", "{core} hands on test measurements"),
+        ("customer_complaints", "{core} owner problems complaints"),
+        ("community_experience", "{core} owner experience site:reddit.com"),
+        *_QUERY_CATEGORIES[4:],
+    )
+    for category, template in balanced:
+        if len(generated) >= max_queries:
+            break
+        preferred = (ai_by_category.get(category) or [template.format(core=core)])[0]
+        if keywords and category == "independent_review":
+            preferred = finalize_search_query(core)
+        # Search operators in AI output are optional; the built-in forum
+        # query remains usable with every configured search provider.
+        add(preferred, category)
+    for category, candidates in ai_by_category.items():
+        for query in candidates:
+            if len(generated) < max_queries:
+                add(query, category)
 
     for category, template in _QUERY_CATEGORIES:
         if len(generated) >= max_queries:
@@ -318,6 +344,15 @@ def same_page(left: str, right: str) -> bool:
     """Return True when two URLs point at the same page, ignoring tracking."""
 
     if not left or not right:
+        return False
+
+    # A retailer's review page can share an ASIN with its product listing.
+    # Keep it available for customer research as a distinct page.
+    def review_page(value: str) -> bool:
+        return bool(re.search(r"/(?:product-reviews|customer-reviews|reviews)/",
+                              urlparse(value).path, re.I))
+
+    if review_page(left) != review_page(right):
         return False
 
     left_key = _product_key(left)

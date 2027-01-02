@@ -117,117 +117,45 @@ def test_derive_research_plan_prompts_use_the_page_text():
     assert "Noise canceling headphones" in prompt
 
 
-def _complete_report() -> str:
-    sections = [
-        "## 🏆 Overall Verdict",
-        "**Verdict Score: 82/100**",
-        "",
-        "## 📦 Product Overview",
-        "A product.",
-        "",
-        "## ✅ What Looks Good",
-        "Good things.",
-        "",
-        "## ❌ Problems and Red Flags",
-        "Bad things.",
-        "",
-        "## 🗣️ What Real Customers Are Saying",
-        "Feedback.",
-        "",
-        "## 🔍 Claims vs Reality",
-        "Claims.",
-        "",
-        "## 💰 Value for Money",
-        "Value.",
-        "",
-        "## 🏢 Brand and Seller Trustworthiness",
-        "Brand.",
-        "",
-        "## 🔄 Alternatives",
-        "Alternatives.",
-        "",
-        "## 🎯 Who Should Buy It?",
-        "Buyers.",
-        "",
-        "## 🚫 Who Should Avoid It?",
-        "Avoiders.",
-        "",
-        "## 🧠 Final Recommendation",
-        "Buy it if the price is right and you value noise cancellation.",
-        "",
-        "```json",
-        '{"product_credibility":{"product_legitimacy":20,"specification_consistency":15,'
-        '"independent_performance_evidence":20,"customer_experiences":15,'
-        '"reliability_and_durability":8,"safety":4},'
-        '"evidence_strength":{"source_reliability":25,"independent_source_coverage":20,'
-        '"exact_product_matching":15,"claim_verification":15,"source_recency":5,'
-        '"source_diversity":2},'
-        '"purchasing_confidence":{"available_evidence":35,"unresolved_risks":25,'
-        '"source_contradictions":15,"missing_critical_information":5,'
-        '"confidence_in_the_recommendation":2}}',
-        "```",
-    ]
-    return "\n".join(sections)
+def compact_payload():
+    from verdict.scoring import SCORE_WEIGHTS
+    return {
+        "snapshot": {"text": "Check the fit before buying.", "sources": [1], "basis": "inference"},
+        "overview": [{"text": "The seller lists the product.", "sources": [1], "basis": "seller"}],
+        "discovered": [], "positive": [], "warnings": [],
+        "decision": {"consider": None, "avoid": None, "before": None},
+        "score_reasons": {},
+        "scores": {group: {key: maximum for key, maximum in weights.items()}
+                   for group, weights in SCORE_WEIGHTS.items()},
+    }
 
 
-def test_build_product_report_uses_verdict_prompt_and_primary_source():
-    client = FakeClient(_complete_report())
+def test_build_product_report_uses_structured_prompt_and_sources():
+    client = FakeClient(json.dumps(compact_payload()))
     summarizer = Summarizer(client, Settings(max_chars=1000))
-    summaries = [
-        SourceSummary("Product", "https://shop.example.com/xm5", "Seller claims"),
-        SourceSummary("Review", "https://reviews.example.com/xm5", "Independent test"),
-    ]
-
-    report = summarizer.build_product_report(
-        "Sony WH-1000XM5",
-        "Sony WH-1000XM5 review",
-        summaries,
-        product_url="https://shop.example.com/xm5",
-    )
-
-    assert "82/100" in report
-    assert report.startswith("# 🏆 Overall Verdict")
-    messages, kwargs = client.calls[-1]
-    assert messages[0]["content"] == VERDICT_SYSTEM_PROMPT
-    prompt = messages[1]["content"]
-    assert "[1] Product" in prompt
-    assert "Role: Primary product page (seller claims)" in prompt
-    assert "Role: Independent research source" in prompt
+    summaries = [SourceSummary("Product", "https://shop.example.com/xm5", "Seller claims")]
+    report = summarizer.build_product_report("Sony WH-1000XM5", "review", summaries,
+                                             product_url=summaries[0].url)
+    assert report.startswith("# Verdict Snapshot")
+    assert "**Recommendation: Inconclusive**" in report
+    assert "**Confidence: Low**" in report
+    assert "No usable evidence found" in report
+    assert "https://shop.example.com/xm5" in report
+    messages, kwargs = client.calls[0]
+    from verdict.compact_report import COMPACT_SYSTEM_PROMPT
+    assert messages[0]["content"] == COMPACT_SYSTEM_PROMPT
+    assert "Role: Primary product page (seller claims)" in messages[1]["content"]
     assert kwargs["max_tokens"] == 4000
 
 
-def test_incomplete_product_report_is_continued_from_cutoff():
-    complete = _complete_report()
-    cutoff = complete.index("Buy it if")
-    first = complete[: cutoff + len("Buy it if")]
-    tail = complete[cutoff + len("Buy it if") :]
-
-    class RetryClient(FakeClient):
-        def __init__(self):
-            super().__init__(first)
-            self.count = 0
-
-        def complete(self, messages, **kwargs):
-            self.count += 1
-            self.calls.append((messages, kwargs))
-            return Completion(first if self.count == 1 else tail, "fake/model")
-
-    client = RetryClient()
-    summarizer = Summarizer(client, Settings(max_chars=1000))
-    summaries = [
-        SourceSummary("Product", "https://shop.example.com/xm5", "Seller claims"),
-    ]
-
+def test_incomplete_product_report_retries_then_fails_closed():
+    client = FakeClient('{"scores": {"product_credibility": {}}}')
+    summarizer = Summarizer(client, Settings())
     report = summarizer.build_product_report(
-        "Sony WH-1000XM5",
-        "Sony WH-1000XM5 review",
-        summaries,
-        product_url="https://shop.example.com/xm5",
+        "Widget", "review", [SourceSummary("Product", "https://shop.example/p", "Seller claims")],
+        product_url="https://shop.example/p",
     )
-
-    assert client.count == 2
-    assert report.startswith("# 🏆 Overall Verdict")
-    assert "Final Recommendation" in report
-    assert report.rstrip().endswith(".")
-    continuation_prompt = client.calls[-1][0][-1]["content"]
-    assert "CONTINUE the report above" in continuation_prompt
+    assert len(client.calls) == 2
+    assert "Verdict Score: Unavailable" in report
+    assert "Recommendation: Inconclusive" in report
+    assert summarizer.last_calibration["totals"] is None

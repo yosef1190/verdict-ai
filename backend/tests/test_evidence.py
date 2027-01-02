@@ -27,16 +27,17 @@ def test_all_eight_source_classes_exist():
 
 def test_classification_of_known_sources():
     cases = [
-        ("Review: Anker Nano A140A tested", "https://www.rtings.com/charger/anker", {"product_url": ""}, "Independent laboratory testing"),
-        ("Anker Nano charger review", "https://www.cnet.com/tech/anker", {"product_url": ""}, "Independent expert reviews"),
-        ("Anker Nano charger review", "https://www.theverge.com/anker", {"product_url": ""}, "Independent expert reviews"),
-        ("Customer reviews: Anker Nano", "https://www.amazon.com/dp/B0GS5M96KD", {"product_url": ""}, "Verified purchaser reviews"),
-        ("Anyone used the Anker Nano?", "https://www.reddit.com/r/chargers/xyz", {"product_url": ""}, "Community discussions"),
-        ("Anker Nano A140A specifications", "https://www.anker.com/products/a140a", {"product_url": "https://www.anker.com/products/a140a"}, "Manufacturer documentation"),
-        ("Random blog", "https://some-unknown-blog.example/post", {"product_url": ""}, "Unverified content"),
+        ("Anker Nano review", "https://www.rtings.com/charger/anker", "We measured output.", "", "Independent laboratory testing"),
+        ("Anker Nano charger review", "https://www.cnet.com/tech/anker", "Hands-on review.", "", "Independent expert reviews"),
+        ("Anker Nano charger review", "https://www.theverge.com/anker", "", "", "Independent expert reviews"),
+        ("Customer reviews: Anker Nano", "https://www.amazon.com/product-reviews/B0GS5M96KD", "Verified purchase. I used it daily.", "", "Verified purchaser reviews"),
+        ("Anker Nano listing", "https://www.amazon.com/dp/B0GS5M96KD", "Free shipping and product specifications.", "", "Seller / retailer information"),
+        ("Anyone used the Anker Nano?", "https://www.reddit.com/r/chargers/xyz", "I bought one last week.", "", "Community discussions"),
+        ("Anker Nano A140A specifications", "https://www.anker.com/products/a140a", "Anker says 30W.", "https://www.anker.com/products/a140a", "Manufacturer documentation"),
+        ("Random blog", "https://some-unknown-blog.example/post", "", "", "Unverified content"),
     ]
-    for title, url, kwargs, expected in cases:
-        got = classify_source(SourceSummary(title=title, url=url, summary=""), **kwargs)
+    for title, url, summary, product_url, expected in cases:
+        got = classify_source(SourceSummary(title=title, url=url, summary=summary), product_url=product_url)
         assert got == expected, f"{url} -> {got}, expected {expected}"
 
 
