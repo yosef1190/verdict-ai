@@ -34,3 +34,28 @@ test("legacy reports and unavailable scores remain distinguishable", () => {
   assert.equal(parsed.score, null);
   assert.equal(parsed.recommendation, "Inconclusive");
 });
+
+test("keeps audited claim evidence separate from the evidence summary", () => {
+  const report = parseCompactReport(`# Verdict Snapshot
+**Verdict Score: Unavailable**
+**Recommendation: Inconclusive**
+**Confidence: Low**
+
+### Score explanation
+Evidence strength · 24/100.
+### Scoring details
+- Performance · Unknown · weight 40
+## Evidence Check
+- Retrieved 2 · usable 1.
+### Claim evidence
+- C1 · A reported observation.
+  - [7] community · customer_experience · supports
+## Sources
+7. [Discussion](<https://reddit.com/r/example/123>) — community · C1
+`);
+  assert.equal(report.sections["Evidence Check"].length, 1);
+  assert.equal(report.claimDetails.length, 2);
+  assert.match(report.claimDetails[1], /\[7\]/);
+  assert.equal(report.sources[0].number, 7);
+  assert.equal(report.details.length, 1);
+});

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import json
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
@@ -134,13 +135,13 @@ def clean_text(text: str) -> str:
     return _BLANK_LINES_RE.sub("\n\n", cleaned)
 
 
-def _main_text(html: str, soup: BeautifulSoup, url: str) -> str:
+def _main_text(html: str, soup: BeautifulSoup, url: str, *, comments: bool = False) -> str:
     if trafilatura is not None:
         try:
             text = trafilatura.extract(
                 html,
                 url=url,
-                include_comments=False,
+                include_comments=comments,
                 include_tables=True,
                 include_links=False,
                 favor_recall=True,
@@ -167,6 +168,48 @@ def _main_text(html: str, soup: BeautifulSoup, url: str) -> str:
     return main.get_text("\n")
 
 
+def _experience_page(url: str) -> bool:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return (any(host == h or host.endswith("." + h) for h in
+                ("reddit.com", "forums.macrumors.com", "discussions.apple.com"))
+            or bool(re.search(r"/(?:product-reviews|customer-reviews)/", parsed.path, re.I)))
+
+
+def _structured_experiences(soup: BeautifulSoup) -> list[str]:
+    """Read explicitly marked review/comment bodies without inventing attribution."""
+    found: list[str] = []
+
+    def visit(value: object, depth: int = 0) -> None:
+        if depth > 12 or len(found) >= 30:
+            return
+        if isinstance(value, list):
+            for item in value[:100]:
+                visit(item, depth + 1)
+        elif isinstance(value, dict):
+            kinds = value.get("@type", [])
+            kinds = [kinds] if isinstance(kinds, str) else kinds
+            if isinstance(kinds, list) and any(k in ("Review", "Comment") for k in kinds):
+                body = value.get("reviewBody") or value.get("text")
+                if isinstance(body, str) and body.strip():
+                    clean = BeautifulSoup(body, "html.parser").get_text(" ", strip=True)[:1500]
+                    if clean and clean not in found:
+                        found.append(clean)
+            for item in value.values():
+                if isinstance(item, (dict, list)):
+                    visit(item, depth + 1)
+
+    for tag in soup.find_all("script", type="application/ld+json"):
+        raw = tag.string or tag.get_text()
+        if len(raw) > 500_000:
+            continue
+        try:
+            visit(json.loads(raw))
+        except (ValueError, RecursionError):
+            continue
+    return found
+
+
 def extract_page(html: str, url: str, status_code: int = 200) -> Source:
     """Extract readable text and metadata from an HTML document."""
 
@@ -179,9 +222,16 @@ def extract_page(html: str, url: str, status_code: int = 200) -> Source:
     published = _published(soup)
     canonical = _canonical(soup, url)
 
-    text = clean_text(_main_text(html or "", soup, url))
-    if len(text) < 80 and description:
+    experience_page = _experience_page(url)
+    experiences = _structured_experiences(soup) if experience_page else []
+    text = clean_text(_main_text(html or "", soup, url, comments=experience_page))
+    for experience in experiences:
+        if experience not in text:
+            text += "\n\nStructured review or comment · " + experience
+    extraction_kind = "page"
+    if len(text) < 80 and description and not experiences:
         text = description
+        extraction_kind = "metadata"
 
     if not title:
         title = urlparse(canonical).hostname or canonical
@@ -195,6 +245,7 @@ def extract_page(html: str, url: str, status_code: int = 200) -> Source:
         author=author,
         published=published,
         status_code=status_code,
+        extraction_kind=extraction_kind,
     )
 
 

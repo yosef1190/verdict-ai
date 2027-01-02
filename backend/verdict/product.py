@@ -154,7 +154,7 @@ def _core_product_term(source: Source, plan: ResearchPlan | None = None) -> str:
 
     candidates: list[tuple[int, str]] = []
     if plan is not None:
-        for value in (plan.name, " ".join(p for p in (plan.brand, plan.model) if p)):
+        for value in (identified_product(source, plan), " ".join(p for p in (plan.brand, plan.model) if p)):
             cleaned = clean_product_title(value)
             if len(cleaned) >= 4 and re.search(r"[A-Za-z]", cleaned):
                 candidates.append((0, cleaned))
@@ -178,6 +178,14 @@ def _core_product_term(source: Source, plan: ResearchPlan | None = None) -> str:
     if len(words) > 10:
         best = " ".join(words[:10])
     return finalize_search_query(best).removesuffix(" review").strip()
+
+
+def identified_product(source: Source, plan: ResearchPlan) -> str:
+    """Retain the model when the planning provider returns it separately."""
+    name = plan.name or source.title or source.url
+    if plan.model and not re.search(r"(?<!\w)" + re.escape(plan.model) + r"(?!\w)", name, re.I):
+        name += " " + plan.model
+    return name
 
 
 def _dedupe_queries(queries: Iterable[str]) -> list[str]:

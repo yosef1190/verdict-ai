@@ -20,35 +20,20 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
-from urllib.parse import urlparse
 
 from .config import Settings
 from .diagnostics import InvestigationDiagnostics
 from .errors import ExtractionError, LLMError, OxylabsError, VerdictError
-from .evidence import (
-    INCONCLUSIVE_PHRASE,
-    annotate_source,
-    classify_candidate,
-    classify_source,
-    evidence_coverage,
-    strip_invalid_citations,
-    validate_report,
-    verify_product_identity,
-)
+from .evidence import verify_product_identity
 from .extract import extract_page, extract_urls, normalize_url
 from .models import ResearchPlan, SearchResult, Source, SourceSummary
 from .llm import ai_available, build_llm
 from .oxylabs_client import OxylabsClient
-from .product import _product_key, build_research_queries, fallback_research_plan, same_page
-from .report import (
-    build_raw_report,
-    normalize_report_sections,
-    product_sources_markdown,
-    report_footer,
-)
-from .scoring import compute_score_totals, parse_score_json
+from .product import _product_key, build_research_queries, fallback_research_plan, identified_product, same_page
+from .report import build_raw_report, report_footer
 from .search import ENGINES, dedupe_key
 from .summarizer import Summarizer
+from .source_accounting import SourceLedger, domain, product_match, source_type
 
 Progress = Callable[[str], None]
 
@@ -248,7 +233,7 @@ def fetch_source(client: OxylabsClient, url: str, *, run_js: bool = False) -> So
 
     page = client.scrape(url, run_js=run_js)
     source = extract_page(page.html, page.url or url, status_code=page.status_code)
-    if not source.text.strip():
+    if not source.text.strip() or source.extraction_kind != "page":
         raise ExtractionError(f"No readable text found at {url}")
     _cache_put(key, source)
     return source
@@ -262,6 +247,7 @@ def gather_search_sources(
     count: int,
     run_js: bool = False,
     diag: InvestigationDiagnostics | None = None,
+    ledger: SourceLedger | None = None,
 ) -> tuple[list[Source], list[str]]:
     """Scrape selected search results concurrently (bounded by ``count``)."""
 
@@ -279,9 +265,15 @@ def gather_search_sources(
     progress(f"Reading up to {count} sources (backfill enabled)")
 
     def scrape_one(result: SearchResult) -> tuple[Source | None, str | None]:
+        record = ledger.get(result.url) if ledger else None
         try:
-            return fetch_source(client, result.url, run_js=run_js), None
+            source = fetch_source(client, result.url, run_js=run_js)
+            if ledger and record:
+                ledger.retrieved(record, source)
+            return source, None
         except (OxylabsError, ExtractionError) as exc:
+            if record:
+                ledger.retrieval_failed(record, exc, extraction=isinstance(exc, ExtractionError))
             message = short(str(exc), 160)
             failure = f"{result.url}: {message}"
             with failure_lock:
@@ -339,18 +331,6 @@ def gather_search_sources(
     return (sources + partials)[:count], failures
 
 
-_SOURCE_PRIORITY: dict[str, int] = {
-    "Independent laboratory testing": 6,
-    "Independent expert reviews": 5,
-    "Established technology publications": 4,
-    "Community discussions": 3,
-    "Verified purchaser reviews": 3,
-    "Manufacturer documentation": 1,
-    "Affiliate content": 0,
-    "Unverified content": 0,
-}
-
-
 def select_evidence_sources(
     results: list[SearchResult],
     *,
@@ -358,6 +338,7 @@ def select_evidence_sources(
     product_url: str,
     target_count: int,
     pool_size: int | None = None,
+    brand: str = "",
 ) -> tuple[list[SearchResult], dict[str, int]]:
     """Deduplicate, identity-check, and rank results to prioritize independent evidence."""
 
@@ -389,11 +370,12 @@ def select_evidence_sources(
             product_model=model_tokens,
             product_asin=product_asin,
         )
-        cls = classify_candidate(
-            SourceSummary(title=result.title, url=result.url, summary=result.snippet),
-            product_url=product_url,
-        )
-        priority = _SOURCE_PRIORITY.get(cls, 0)
+        cls = source_type(result.url, result.title, result.snippet, brand)
+        priority = {"expert": 6, "customer": 5, "community": 5, "news": 3,
+                    "manufacturer": 2, "retailer": 1}.get(cls, 0)
+        match = product_match(result.title, result.snippet, product_name)
+        if match == "mismatch":
+            continue
         score = priority * 10 + min(check.score, 1.0) * 4 + (1 if result.snippet else 0)
         if not check.accepted:
             downranked_identity += 1
@@ -414,8 +396,7 @@ def select_evidence_sources(
     class_counts: dict[str, int] = {}
     # Reserve a place in the initial scrape set for a customer discussion or
     # review when one is available. Classification here is only a search hint.
-    customer = next((item for item in scored if item[2] in
-                     ("Community discussions", "Verified purchaser reviews")), None)
+    customer = next((item for item in scored if item[2] in ("community", "customer")), None)
     ordered = list(scored)
     if customer and target_count > 1:
         ordered.remove(customer)
@@ -423,7 +404,7 @@ def select_evidence_sources(
     for score, result, cls in ordered:
         if len(selected) >= pool_size:
             break
-        host = (urlparse(result.url).hostname or "").lower().removeprefix("www.")
+        host = domain(result.url)
         if domain_counts.get(host, 0) >= 2 and len(selected) < pool_size - 1:
             continue
         if class_counts.get(cls, 0) >= max(2, target_count // 2) and len(selected) < pool_size - 1:
@@ -452,51 +433,6 @@ def dedupe_queries(queries: Iterable[str]) -> list[str]:
         seen.add(key)
         cleaned.append(query)
     return cleaned
-
-
-def _source_rows(summaries: list[SourceSummary]) -> list[dict]:
-    return [
-        {"title": s.title or s.url, "url": s.url, "partial": bool(s.error),
-         "kind": s.source_kind, "identity_match": s.identity_match}
-        for s in summaries
-    ]
-
-
-def _finish(body: str, tail: str, summaries: list[SourceSummary]) -> tuple[str, list[str]]:
-    models = sorted({s.model for s in summaries if s.model})
-    markdown = body.rstrip() + "\n\n" + tail + "\n\n" + report_footer(models)
-    return markdown, models
-
-
-def _evidence_section(summaries: list[SourceSummary], product_url: str) -> str:
-    """Disclose evidence categories and limits before the sources list."""
-
-    coverage = evidence_coverage(summaries, product_url=product_url)
-    counts = coverage["counts"]
-    independent = int(coverage["independent_count"])
-    lines = ["## 09 — Evidence Base · Evidence Basis", ""]
-    lines.append(
-        f"Independent sources collected: **{independent}** of "
-        f"**{coverage['total_sources']}** total sources across "
-        f"**{coverage['unique_domains']}** distinct domains."
-    )
-    lines.append("")
-    for name, count in counts.items():
-        if count:
-            lines.append(f"- {name}: {count}")
-    lines.append("")
-    if independent == 0:
-        lines.append(
-            "**Limitation:** no independent sources were collected. Credibility "
-            "claims rely mainly on manufacturer or retailer information and should "
-            "be treated with caution."
-        )
-    elif independent < 3:
-        lines.append(
-            "**Limitation:** independent coverage is thin, so Evidence Strength "
-            "and Purchasing Confidence are necessarily limited."
-        )
-    return "\n".join(lines)
 
 
 def run_parallel_searches(
@@ -604,6 +540,17 @@ def _fail(message: str, diag: InvestigationDiagnostics) -> None:
     raise error
 
 
+def _sync_ledger(diag: InvestigationDiagnostics, ledger: SourceLedger) -> dict:
+    counts = ledger.counts()
+    diag.source_accounting = counts
+    diag.source_ledger = ledger.public()
+    diag.evidence_counts = dict(counts["by_type"])
+    diag.evidence_categories = [k for k, v in diag.evidence_counts.items() if v]
+    diag.unique_relevant_sources = counts["independent_domains"]
+    diag.successful_extractions = counts["retrieved"]
+    return counts
+
+
 def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> ResearchResult:
     started = time.monotonic()
     timings = StageTimings()
@@ -671,7 +618,10 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         }
         mark("plan_time", _t)
 
-        identity = plan.name or product.title or product_url
+        identity = identified_product(product, plan)
+        ledger = SourceLedger(identity, plan.brand or identity.split()[0], product.title)
+        primary_record = ledger.discover(product_url, product.title, primary=True)
+        ledger.retrieved(primary_record, product)
         topic = f"{identity} review"
         if plan.name or plan.brand or plan.model or plan.category:
             detail = ", ".join(p for p in (plan.name, plan.model, plan.brand, plan.category) if p)
@@ -696,6 +646,9 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             time.monotonic() - started,
         )
         diag.results_returned = len(merged)
+        for result in merged:
+            ledger.discover(result.url, result.title)
+        _sync_ledger(diag, ledger)
         if not merged:
             _fail("The search returned no independent results for this product.", diag)
 
@@ -706,6 +659,7 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             product_url=product_url,
             target_count=scrape_target,
             pool_size=scrape_target * 2,
+            brand=plan.brand or identity.split()[0],
         )
         diag.duplicates_removed += selection["duplicates_removed"]
         if selection["identity_rejected"]:
@@ -717,7 +671,6 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
 
         _t = time.monotonic()
         # Prefer selected targets first, then backfill from remaining merged results.
-        target_urls = {r.url for r in targets}
         target_urls = {r.url for r in targets}
         # Only backfill from candidates that passed identity verification.
         model_tokens = " ".join(
@@ -739,8 +692,9 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
                 backfill_pool.append(r)
         sources, failures = gather_search_sources(
             client, [*targets, *backfill_pool], progress,
-            count=scrape_target, run_js=req.render, diag=diag,
+            count=scrape_target, run_js=req.render, diag=diag, ledger=ledger,
         )
+        _sync_ledger(diag, ledger)
         mark("scrape_time", _t)
         logger.info(
             "scrape_completed sources=%d failures=%d elapsed=%.1f",
@@ -758,9 +712,9 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         progress("Validating sources")
         counts = dict(
             search_queries=len(search_queries),
-            sources_found=len(merged),
-            sources_accepted=sum(not s.error for s in sources),
-            sources_rejected=max(0, len(merged) - len(sources)),
+            sources_found=len(ledger.records),
+            sources_accepted=0,
+            sources_rejected=len(ledger.records),
             api_failures=len(failures),
         )
 
@@ -774,9 +728,8 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
             timings.total_time = time.monotonic() - started
             diag.duration_seconds = timings.total_time
             diag.stage_timings = timings.as_dict()
-            diag.unique_relevant_sources = len(sources)
             return ResearchResult(
-                topic, md, mode=req.mode, stage_timings=timings.as_dict(),
+                topic, md, sources=ledger.public(), mode=req.mode, stage_timings=timings.as_dict(),
                 diagnostics=diag.as_dict(), **counts,
             )
 
@@ -788,21 +741,28 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         _t = time.monotonic()
         progress("Extracting evidence from the product page")
         try:
-            summaries.append(annotate_source(
-                summarizer.summarize_product_source(product, primary=True), product,
-                product_url=product.url or product_url, product_name=identity,
-            ))
+            summary = summarizer.summarize_product_source(product, primary=True)
+            if summary.summary.strip():
+                summaries.append(summary)
+                primary_record.analyzed = True
         except LLMError as exc:
+            primary_record.analysis_error = "Source analysis failed"
             llm_failures += 1
             diag.errors.append(f"Product page summary failed: {short(str(exc), 160)}")
         for index, source in enumerate(sources, 1):
+            record = ledger.get(source.url)
+            if source.error:
+                continue
             progress(f"Summarizing source {index}/{len(sources)}: {short(source.title)}")
             try:
-                summaries.append(annotate_source(
-                    summarizer.summarize_product_source(source), source,
-                    product_url=product.url or product_url, product_name=identity,
-                ))
+                summary = summarizer.summarize_product_source(source)
+                if summary.summary.strip():
+                    summaries.append(summary)
+                    if record:
+                        record.analyzed = True
             except LLMError as exc:
+                if record:
+                    record.analysis_error = "Source analysis failed"
                 llm_failures += 1
                 diag.errors.append(f"Source summary failed: {short(source.title, 80)} ({short(str(exc), 120)})")
                 continue
@@ -812,92 +772,27 @@ def run_review(req: ResearchRequest, settings: Settings, progress: Progress) -> 
         if llm_failures:
             diag.ai_status = f"partial ({llm_failures} summary failures)"
 
-        coverage = evidence_coverage(summaries, product_url=product.url or product_url)
-        diag.evidence_categories = list(coverage["categories"])
-        diag.evidence_counts = dict(coverage["counts"])
-        diag.unique_relevant_sources = int(coverage["unique_domains"])
-
-        progress("Analyzing evidence")
-        progress("Generating report")
+        ledger.deduplicate()
+        progress("Verifying claims and generating the report")
         _t = time.monotonic()
         body = summarizer.build_product_report(
-            identity,
-            ", ".join(search_queries),
-            summaries,
-            product_url=product.url or product_url,
-            focus=req.focus,
-            coverage=coverage,
+            identity, ", ".join(search_queries), summaries,
+            product_url=product.url or product_url, focus=req.focus, ledger=ledger,
         )
-        compact = body.lstrip().startswith("# Verdict Snapshot")
-        body, removed_citations = strip_invalid_citations(body, len(summaries))
-        if removed_citations:
-            diag.warnings.append(f"Removed {removed_citations} citations with no matching source.")
-            body += (
-                f"\n\n> **Citation check:** removed {removed_citations} citation(s) "
-                "that did not match a collected source."
-            )
-
-        calibration = getattr(summarizer, "last_calibration", {})
-        totals = calibration.get("totals")
-        if totals is None:
-            totals = compute_score_totals(parse_score_json(body))
-        diag.score_summary = {
-            **(totals or {}),
-            "inconclusive": bool(calibration.get("inconclusive", False)),
-            "cap": calibration.get("cap"),
-            "verdict_cap": calibration.get("verdict_cap"),
-            "credibility_cap": calibration.get("credibility_cap"),
-            "reason": calibration.get("reason", ""),
-            "independent_count": calibration.get("independent_count", coverage["independent_count"]),
-            "professional_count": calibration.get("professional_count", coverage["professional_count"]),
-            "customer_count": calibration.get("customer_count", coverage["customer_count"]),
-            "unique_domains": calibration.get("unique_domains", coverage["unique_domains"]),
-        }
-        if calibration.get("inconclusive") and not compact:
-            notice = f"\n\n> **Inconclusive evidence:** {INCONCLUSIVE_PHRASE}\n"
-            lines = body.splitlines()
-            inserted = False
-            for index, line in enumerate(lines):
-                if "01 — Snapshot" in line and line.lstrip().startswith("#"):
-                    lines.insert(index + 1, notice)
-                    inserted = True
-                    break
-            body = "\n".join(lines) if inserted else body + notice
-
-        validation = validate_report(
-            body,
-            summaries,
-            product_name=identity,
-            product_url=product.url or product_url,
-        )
-        if not validation.ok and not compact:
-            progress("Report validation flagged limitations")
-            diag.warnings.extend(validation.problems)
-            if validation.problems:
-                notes = "\n".join(f"> - {p}" for p in validation.problems)
-                body += "\n\n> **Validation notes:**\n" + notes
-
-        if compact:
-            markdown = body.rstrip()
-        else:
-            body, _missing = normalize_report_sections(body)
-            evidence = _evidence_section(summaries, product.url or product_url)
-            tail = product_sources_markdown(product.title or product_url, summaries, product.url or product_url)
-            markdown = body.rstrip() + "\n\n" + evidence + "\n\n" + tail
-        models = sorted({s.model for s in summaries if s.model})
+        accounting = _sync_ledger(diag, ledger)
+        diag.claim_evidence = summarizer.last_claims
+        diag.score_summary = summarizer.last_score
+        counts["sources_accepted"] = accounting["usable"]
+        counts["sources_rejected"] = accounting["discovered"] - accounting["usable"]
+        counts["api_failures"] += llm_failures
         mark("report_time", _t)
         timings.total_time = time.monotonic() - started
         diag.duration_seconds = timings.total_time
         diag.stage_timings = timings.as_dict()
-        counts["api_failures"] += llm_failures
-        logger.info(
-            "research_completed mode=%s total_seconds=%.1f sources=%d",
-            req.mode,
-            timings.total_time,
-            len(sources),
-        )
+        logger.info("research_completed mode=%s total_seconds=%.1f usable=%d",
+                    req.mode, timings.total_time, accounting["usable"])
         return ResearchResult(
-            topic, markdown, _source_rows(summaries), models,
+            topic, body, ledger.public(), sorted({s.model for s in summaries if s.model}),
             mode=req.mode, stage_timings=timings.as_dict(),
             diagnostics=diag.as_dict(), **counts,
         )

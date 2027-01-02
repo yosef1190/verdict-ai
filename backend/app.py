@@ -24,18 +24,17 @@ from verdict.models import ResearchPlan, SearchResult, Source, SourceSummary
 from verdict.llm import ai_available, build_llm
 from verdict.openrouter_client import fetch_free_models
 from verdict.oxylabs_client import OxylabsClient
-from verdict.evidence import annotate_source, evidence_coverage, strip_invalid_citations, validate_report
-from verdict.pipeline import _evidence_section, select_evidence_sources
+from verdict.pipeline import select_evidence_sources
+from verdict.source_accounting import SourceLedger
 from verdict.product import (
     build_research_queries,
     fallback_research_plan,
     finalize_search_query,
+    identified_product,
     same_page,
 )
 from verdict.report import (
     build_raw_report,
-    normalize_report_sections,
-    product_sources_markdown,
     report_footer,
     save_report,
     sources_markdown,
@@ -213,7 +212,7 @@ def configure_logging(args: argparse.Namespace) -> None:
 def fetch_source(client: OxylabsClient, url: str, *, run_js: bool = False) -> Source:
     page = client.scrape(url, run_js=run_js)
     source = extract_page(page.html, page.url or url, status_code=page.status_code)
-    if not source.text.strip():
+    if not source.text.strip() or source.extraction_kind != "page":
         raise ExtractionError(f"No readable text found at {url}")
     return source
 
@@ -382,6 +381,7 @@ def gather_search_sources(
     count: int,
     quiet: bool,
     run_js: bool = False,
+    ledger: SourceLedger | None = None,
 ) -> tuple[list[Source], list[str]]:
     targets = results[: max(1, count)]
     sources: list[Source] = []
@@ -390,8 +390,13 @@ def gather_search_sources(
     for index, result in enumerate(targets, 1):
         with working(f"Scraping {index}/{len(targets)}: {short(result.title)}…", quiet):
             try:
-                sources.append(fetch_source(client, result.url, run_js=run_js))
+                source = fetch_source(client, result.url, run_js=run_js)
+                sources.append(source)
+                if ledger and (record := ledger.get(result.url)):
+                    ledger.retrieved(record, source)
             except (OxylabsError, ExtractionError) as exc:
+                if ledger and (record := ledger.get(result.url)):
+                    ledger.retrieval_failed(record, exc, extraction=isinstance(exc, ExtractionError))
                 if result.snippet:
                     sources.append(result.as_source(error=short(str(exc), 160)))
                     if not quiet:
@@ -512,15 +517,17 @@ def summarize_product_pages(
     *,
     quiet: bool,
     product_name: str = "",
+    ledger: SourceLedger | None = None,
 ) -> list[SourceSummary]:
     summaries: list[SourceSummary] = []
 
     with working("Extracting evidence from the product page…", quiet):
         try:
-            summaries.append(annotate_source(
-                summarizer.summarize_product_source(product, primary=True), product,
-                product_url=product.url, product_name=product_name or product.title,
-            ))
+            summary = summarizer.summarize_product_source(product, primary=True)
+            if summary.summary.strip():
+                summaries.append(summary)
+                if ledger:
+                    ledger.records[0].analyzed = True
         except LLMError as exc:
             if not quiet:
                 err_console.print(
@@ -530,12 +537,18 @@ def summarize_product_pages(
     total = len(sources)
     for index, source in enumerate(sources, 1):
         with working(f"Summarizing source {index}/{total}: {short(source.title)}…", quiet):
+            if source.error:
+                continue
+            record = ledger.get(source.url) if ledger else None
             try:
-                summaries.append(annotate_source(
-                    summarizer.summarize_product_source(source), source,
-                    product_url=product.url, product_name=product_name or product.title,
-                ))
+                summary = summarizer.summarize_product_source(source)
+                if summary.summary.strip():
+                    summaries.append(summary)
+                    if record:
+                        record.analyzed = True
             except LLMError as exc:
+                if record:
+                    record.analysis_error = "Source analysis failed"
                 if not quiet:
                     err_console.print(
                         f"[yellow]Skipped source:[/yellow] {escape(str(exc))}"
@@ -579,7 +592,7 @@ def run_review_flow(
             "Try --keywords."
         )
 
-    identity = plan.name or product.title or product_url
+    identity = identified_product(product, plan)
     topic = f"{identity} review"
 
     if not args.quiet:
@@ -638,11 +651,17 @@ def run_review_flow(
             "The search returned no independent results for this product."
         )
 
+    ledger = SourceLedger(identity, plan.brand or identity.split()[0], product.title)
+    primary = ledger.discover(product_url, product.title, primary=True)
+    ledger.retrieved(primary, product)
+    for result in merged:
+        ledger.discover(result.url, result.title)
     targets, _ = select_evidence_sources(
         merged,
         product_name=identity,
         product_url=product_url,
         target_count=int(getattr(args, "scrape_count", 5)),
+        brand=plan.brand or identity.split()[0],
     )
 
     if not args.quiet:
@@ -657,6 +676,7 @@ def run_review_flow(
         count=len(targets),
         quiet=args.quiet,
         run_js=getattr(args, "render", False),
+        ledger=ledger,
     )
     if not sources:
         raise VerdictError(
@@ -678,12 +698,12 @@ def run_review_flow(
         summarizer = make_summarizer(settings)
 
     summaries = summarize_product_pages(
-        summarizer, product, sources, quiet=args.quiet, product_name=identity
+        summarizer, product, sources, quiet=args.quiet, product_name=identity, ledger=ledger
     )
     if not summaries:
         raise VerdictError("The AI could not summarize any of the sources.")
 
-    coverage = evidence_coverage(summaries, product_url=product.url or product_url)
+    ledger.deduplicate()
     with working("Writing the Verdict report…", args.quiet):
         body = summarizer.build_product_report(
             identity,
@@ -691,30 +711,9 @@ def run_review_flow(
             summaries,
             product_url=product.url or product_url,
             focus=args.focus,
-            coverage=coverage,
+            ledger=ledger,
         )
-    body, removed = strip_invalid_citations(body, len(summaries))
-    if removed:
-        body += f"\n\n> **Citation check:** removed {removed} citation(s) with no matching source."
-    if body.lstrip().startswith("# Verdict Snapshot"):
-        return present_report(body, topic, settings, args)
-    body, _ = normalize_report_sections(body)
-
-    models = sorted({summary.model for summary in summaries if summary.model})
-    markdown = (
-        body.rstrip()
-        + "\n\n"
-        + _evidence_section(summaries, product.url or product_url)
-        + "\n\n"
-        + product_sources_markdown(
-            product.title or product_url,
-            summaries,
-            product.url or product_url,
-        )
-        + "\n\n"
-        + report_footer(models)
-    )
-    return present_report(markdown, topic, settings, args)
+    return present_report(body, topic, settings, args)
 
 
 def run_auto(text: str, settings: Settings, args: argparse.Namespace) -> Path | None:

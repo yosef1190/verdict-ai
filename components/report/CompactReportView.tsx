@@ -51,6 +51,16 @@ export default function CompactReportView({
                 </li>
               ))}
             </ul>
+            {heading === "Evidence Check" && report.claimDetails.length > 0 && (
+              <details className="mt-4 border-t border-verdict-line pt-3">
+                <summary className="cursor-pointer text-sm font-medium text-verdict-forest">Claim evidence</summary>
+                <ul className="mt-3 space-y-2 text-sm text-verdict-muted">
+                  {report.claimDetails.map((line, index) => (
+                    <li key={index}><InlineText text={line} onCitation={onCitation} /></li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </section>
         ))}
       </div>

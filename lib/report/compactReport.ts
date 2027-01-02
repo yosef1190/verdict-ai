@@ -12,6 +12,7 @@ export interface CompactReport {
   summary: string;
   explanation: string;
   details: string[];
+  claimDetails: string[];
   sections: Record<string, string[]>;
   sources: CompactSource[];
 }
@@ -39,9 +40,13 @@ export function parseCompactReport(markdown: string): CompactReport | null {
     line && !/^\*\*(?:Verdict Score|Recommendation|Confidence):/i.test(line),
   ).join(" ");
   const sections: Record<string, string[]> = {};
+  const evidenceParts = (blocks["Evidence Check"] ?? []).join("\n").split(/### Claim evidence\s*/);
+  const claimDetails = (evidenceParts[1] ?? "").split("\n").filter(Boolean)
+    .map((line) => line.replace(/^-\s+/, ""));
   for (const [heading, lines] of Object.entries(blocks)) {
     if (heading !== "snapshot" && heading !== "Sources") {
-      sections[heading] = lines.filter(Boolean).map((line) => line.replace(/^-\s+/, ""));
+      const visible = heading === "Evidence Check" ? evidenceParts[0].split("\n") : lines;
+      sections[heading] = visible.filter(Boolean).map((line) => line.replace(/^-\s+/, ""));
     }
   }
   const sources = (blocks.Sources ?? []).flatMap((line): CompactSource[] => {
@@ -54,6 +59,6 @@ export function parseCompactReport(markdown: string): CompactReport | null {
     recommendation, confidence, summary,
     explanation: explanation.split("\n").filter(Boolean).join(" "),
     details: details.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2)),
-    sections, sources,
+    sections, sources, claimDetails,
   };
 }

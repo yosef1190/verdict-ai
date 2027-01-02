@@ -9,6 +9,8 @@ from collections.abc import Mapping
 
 from .config import Settings
 from .compact_report import COMPACT_PROMPT, COMPACT_SYSTEM_PROMPT, parse_compact_json, render_compact
+from .audited_report import analyze_claims, render_audited
+from .source_accounting import SourceLedger
 from .evidence import classify_source, evidence_coverage
 from .errors import LLMError, OpenRouterError
 from .extract import chunk_text, truncate
@@ -378,6 +380,8 @@ class Summarizer:
         self.client = client
         self.settings = settings
         self.last_calibration: dict[str, object] = {}
+        self.last_claims: list[dict] = []
+        self.last_score: dict = {}
 
     def _summarize(
         self,
@@ -589,7 +593,14 @@ class Summarizer:
         product_url: str = "",
         focus: str = "",
         coverage: Mapping[str, object] | None = None,
+        ledger: SourceLedger | None = None,
     ) -> str:
+        if ledger is not None:
+            claims, error = analyze_claims(self.client, ledger, focus, self.settings.max_chars)
+            self.last_claims = [c.public() for c in claims]
+            body, self.last_score = render_audited(ledger, claims, error=error)
+            self.last_calibration = {"inconclusive": self.last_score["verdict"] is None}
+            return body
         usable = [summary for summary in summaries if summary.summary.strip()]
         if not usable:
             raise OpenRouterError("There are no summaries to build a report from.")

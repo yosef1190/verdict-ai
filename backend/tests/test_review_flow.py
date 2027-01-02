@@ -78,7 +78,7 @@ class FakeSummarizer:
         )
 
     def build_product_report(
-        self, product, query, summaries, *, product_url="", focus="", coverage=None
+        self, product, query, summaries, *, product_url="", focus="", coverage=None, ledger=None
     ):
         self.report_call = {
             "product": product,
@@ -86,8 +86,9 @@ class FakeSummarizer:
             "summaries": summaries,
             "product_url": product_url,
             "focus": focus,
+            "ledger": ledger,
         }
-        return "# 🏆 Overall Verdict\n\n**Verdict Score: 84/100**"
+        return "# Verdict Snapshot\n\n**Verdict Score: Unavailable**\n\n## Sources\n"
 
 
 def make_args(**overrides):
@@ -141,9 +142,9 @@ def test_review_flow_uses_ai_queries_and_never_asks_for_keywords(monkeypatch, tm
     assert all(summary.url != PRODUCT_URL for summary in call["summaries"][1:])
 
     saved = path.read_text(encoding="utf-8")
-    assert "84/100" in saved
+    assert "Verdict Score: Unavailable" in saved
     assert "## Sources" in saved
-    assert "_primary product page_" in saved
+    assert call["ledger"].counts()["analyzed"] == 3
 
 
 def test_review_flow_keywords_override_runs_one_search(monkeypatch, tmp_path):

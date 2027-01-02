@@ -26,6 +26,9 @@ class InvestigationDiagnostics:
     warnings: list[str] = field(default_factory=list)
     stage_timings: dict[str, float] = field(default_factory=dict)
     score_summary: dict[str, Any] = field(default_factory=dict)
+    source_accounting: dict[str, Any] = field(default_factory=dict)
+    source_ledger: list[dict] = field(default_factory=list)
+    claim_evidence: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """Return a copy containing only operational metrics (no keys or PII)."""
@@ -51,4 +54,7 @@ class InvestigationDiagnostics:
             "warnings": list(self.warnings),
             "stage_timings": dict(self.stage_timings),
             "score_summary": dict(self.score_summary),
+            "source_accounting": dict(self.source_accounting),
+            "source_ledger": list(self.source_ledger),
+            "claim_evidence": list(self.claim_evidence),
         }

@@ -71,6 +71,21 @@ def test_extract_page_falls_back_to_description_for_empty_pages():
     """
     source = extract_page(html, "https://example.com")
     assert source.text == "Only a description is available here."
+    assert source.extraction_kind == "metadata"
+
+
+def test_customer_review_json_ld_is_retained_on_review_pages_only():
+    html = """
+    <html><head><title>Customer reviews</title>
+    <script type="application/ld+json">
+    {"@type":"Product","review":[{"@type":"Review",
+      "reviewBody":"I used this device for six months and the hinge loosened."}]}
+    </script></head><body><main>Customer feedback for this product.</main></body></html>
+    """
+    review = extract_page(html, "https://amazon.com/product-reviews/B123")
+    listing = extract_page(html, "https://amazon.com/dp/B123")
+    assert "I used this device for six months" in review.text
+    assert "I used this device for six months" not in listing.text
 
 
 def test_chunk_text_respects_size_and_overlaps():

@@ -18,6 +18,7 @@ class Source:
     published: str = ""
     status_code: int = 200
     error: str = ""
+    extraction_kind: str = "page"
 
     @property
     def usable(self) -> bool:

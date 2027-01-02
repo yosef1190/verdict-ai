@@ -160,6 +160,39 @@ class ProductSummarizer:
 
     def _complete(self, messages, *, temperature=0.2, max_tokens=1600):
         user = messages[-1]["content"]
+        if user.startswith("Extract up to 16 decision-relevant claims"):
+            pages = json.loads(user.split("\nPages: ", 1)[1])
+            claims = []
+            expert_sources = [
+                {"source_id": page["source_id"], "quote": "We measured battery life and benchmarks."}
+                for page in pages if page["type"] == "expert"
+                and "We measured battery life and benchmarks." in page["content"]
+            ]
+            if expert_sources:
+                claims.append({
+                        "text": "The lab measured battery life and performance.",
+                        "section": "positive", "dimension": "performance",
+                        "sources": expert_sources,
+                    })
+                claims.append({
+                        "text": "The lab measured battery life.",
+                        "section": "discovered", "dimension": "usability",
+                        "sources": expert_sources,
+                    })
+            for page in pages:
+                if page["type"] == "community" and "noticed SSD wear" in page["content"]:
+                    claims.append({"text": "One owner reported SSD wear.", "section": "warning",
+                                   "dimension": "", "sources": [{"source_id": page["source_id"],
+                                   "quote": "I used the MacBook Air 15-inch M3 and noticed SSD wear."}]})
+            return Completion(json.dumps({"claims": claims}), "fake/model")
+        if user.startswith("Independently assess each proposed claim"):
+            pairs = json.loads(user.split("\nPairs: ", 1)[1])
+            return Completion(json.dumps({"judgments": [
+                {"claim_id": p["claim_id"], "source_id": p["source_id"],
+                 "relation": "supports", "match": p["source_match"],
+                 "classification": "independent_observation" if p["type"] == "expert" else "customer_experience",
+                 "impact": "positive" if p["type"] == "expert" and self.confident else "unknown"}
+                for p in pairs]}), "fake/model")
         if "Source role" in user or "Extract the evidence" in user:
             return Completion(
                 "### Product identity\nApple MacBook Air 15-inch M3.\n\n"
@@ -223,13 +256,15 @@ class ProductSummarizer:
             error=source.error,
         )
 
-    def build_product_report(self, product, query, summaries, *, product_url="", focus="", coverage=None):
+    def build_product_report(self, product, query, summaries, *, product_url="", focus="", coverage=None, ledger=None):
         self.report_calls.append({"query": query, "coverage": coverage})
         summarizer = Summarizer(self._client, Settings())
         result = summarizer.build_product_report(
-            product, query, summaries, product_url=product_url, focus=focus, coverage=coverage
+            product, query, summaries, product_url=product_url, focus=focus, coverage=coverage, ledger=ledger
         )
         self.last_calibration = summarizer.last_calibration
+        self.last_score = summarizer.last_score
+        self.last_claims = summarizer.last_claims
         return result
 
 
@@ -355,7 +390,7 @@ def test_full_product_investigation_prefers_independent_sources_and_repairs_repo
     assert "[99]" not in result.markdown
     assert "## Sources" in result.markdown
     assert "## Evidence Check" in result.markdown
-    assert "Purchase verification was unavailable" in result.markdown
+    assert "### Claim evidence" in result.markdown
 
     diag = result.diagnostics
     assert set(diag["generated_queries"]) == set(queries)
@@ -364,13 +399,11 @@ def test_full_product_investigation_prefers_independent_sources_and_repairs_repo
     assert diag["duplicates_removed"] >= 1
     assert diag["successful_extractions"] > 0
     assert diag["duration_seconds"] >= 0
-    assert diag["evidence_counts"]["Independent laboratory testing"] >= 2
-    assert diag["evidence_counts"]["Community discussions"] >= 1
+    assert diag["evidence_counts"]["expert"] >= 2
+    assert diag["evidence_counts"]["community"] >= 1
+    assert diag["source_accounting"]["independent_domains"] >= 3
     assert diag["score_summary"]["verdict"] <= 100
-
-    coverage = summarizer.report_calls[0]["coverage"]
-    assert coverage["independent_count"] >= 3
-    assert coverage["unique_domains"] >= 3
+    assert diag["source_accounting"]["usable"] == sum(diag["evidence_counts"].values())
     assert "user_id" not in str(diag)
     assert "test-key" not in str(diag)
 
@@ -378,9 +411,9 @@ def test_full_product_investigation_prefers_independent_sources_and_repairs_repo
 def test_calibration_caps_ai_confidence_to_evidence(monkeypatch):
     result, _, _ = _run_product(monkeypatch, mode="light", confident=False)
     summary = result.diagnostics["score_summary"]
-    assert summary["cap"] is not None
-    assert summary["evidence_strength"] <= summary["cap"]
-    assert summary["verdict"] <= summary["evidence_strength"] + 25
+    assert summary["evidence"] <= summary["evidence_cap"]
+    assert summary["quality"] is None
+    assert summary["verdict"] is None
 
 
 def test_retailer_only_evidence_cannot_produce_confident_score(monkeypatch):
@@ -402,10 +435,9 @@ def test_retailer_only_evidence_cannot_produce_confident_score(monkeypatch):
         _settings(),
     )
     summary = result.diagnostics["score_summary"]
-    assert summary["inconclusive"] is True
-    assert summary["evidence_strength"] <= 25
-    assert summary["verdict"] <= 40
-    assert summary["independent_count"] == 0
+    assert summary["evidence"] <= 24
+    assert summary["verdict"] is None
+    assert result.diagnostics["source_accounting"]["independent_domains"] == 0
     assert "**Recommendation: Inconclusive**" in result.markdown
 
 
