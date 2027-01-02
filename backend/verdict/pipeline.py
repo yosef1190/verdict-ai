@@ -68,25 +68,25 @@ def short(value: str, limit: int = 62) -> str:
 RESEARCH_MODES: dict[str, dict] = {
     "light": {
         "target_seconds": 300,  # under 5 minutes
-        "queries": 3,
-        "results_per_query": 6,
-        "scrape_count": 4,
+        "queries": 4,
+        "results_per_query": 7,
+        "scrape_count": 5,
         "run_js": False,
         "label": "Light",
     },
     "medium": {
         "target_seconds": 600,  # under 10 minutes
-        "queries": 4,
-        "results_per_query": 8,
-        "scrape_count": 6,
+        "queries": 5,
+        "results_per_query": 9,
+        "scrape_count": 7,
         "run_js": False,
         "label": "Medium",
     },
     "deep": {
         "target_seconds": 900,  # under 15 minutes
-        "queries": 5,
-        "results_per_query": 10,
-        "scrape_count": 8,
+        "queries": 6,
+        "results_per_query": 11,
+        "scrape_count": 9,
         "run_js": False,
         "label": "Deep",
     },
